@@ -2,6 +2,9 @@
 
 This file provides guidance to AI coding agents when working with code in this repository.
 
+For contribution conventions — commit-message format, atomic commits, code layout, and
+more — follow the guidelines in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
 ## Project Overview
 
 zgvariant is a serde-based implementation of the [GVariant] binary serialization format,
@@ -19,8 +22,10 @@ Besides the library and its test suite (`zgvariant/tests/`), the repository also
 
 ## Conventions
 
-- **Commit style**: gimoji emoji-prefixed commit messages, enforced by commitlint via
-  `@gimoji/commitlint-config-gimoji`. No package prefix after the emoji (unlike zbus).
+- **Commit emoji**: copy the emoji that starts a commit message byte for byte from gimoji's
+  [`emojis.json`](https://raw.githubusercontent.com/zeenix/gimoji/refs/heads/main/emojis.json)
+  rather than typing it: some end with an invisible variation selector (U+FE0F), and commitlint
+  fails CI where the summary line doesn't start with one of them, byte for byte.
 - **Formatting**: `cargo +nightly fmt` (the repo's `.rustfmt.toml` uses nightly-only options).
 - **MSRV**: 1.89.
 - **Line length**: 100 chars, in code and docs alike.
