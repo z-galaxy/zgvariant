@@ -1,4 +1,4 @@
-use core::{fmt::Debug, str};
+use core::{fmt::Debug, str::FromStr};
 use serde::{
     de::{self, Deserialize, Deserializer, Visitor},
     ser::{Serialize, Serializer},
@@ -315,6 +315,14 @@ impl<'a> std::convert::From<ObjectPath<'a>> for OwnedObjectPath {
     }
 }
 
+impl FromStr for OwnedObjectPath {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        Self::try_from(value)
+    }
+}
+
 impl TryFrom<&'_ str> for OwnedObjectPath {
     type Error = Error;
 
@@ -351,6 +359,17 @@ impl std::fmt::Display for OwnedObjectPath {
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    #[test]
+    fn owned_path_is_parsed_from_a_string() {
+        let path = "/org/example".parse::<OwnedObjectPath>().unwrap();
+        assert_eq!(path.as_str(), "/org/example");
+
+        assert_eq!(
+            "not a path".parse::<OwnedObjectPath>(),
+            Err(Error::InvalidObjectPath)
+        );
+    }
 
     #[test]
     fn owned_from_reader() {
