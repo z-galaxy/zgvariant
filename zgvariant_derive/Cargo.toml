@@ -25,3 +25,6 @@ syn.workspace = true
 zgvariant = { path = "../zgvariant" }
 serde.workspace = true
 serde_repr.workspace = true
+
+[lints]
+workspace = true
