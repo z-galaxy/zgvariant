@@ -63,3 +63,6 @@ targets = [
     "x86_64-unknown-netbsd",
     "aarch64-linux-android",
 ]
+
+[lints]
+workspace = true
