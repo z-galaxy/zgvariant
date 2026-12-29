@@ -781,7 +781,7 @@ where
     type Value = Variant<'de>;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a Variant value")
+        write!(formatter, "a value of signature `{}`", self.signature)
     }
 
     value_seed_basic_method!(visit_bool, bool);
@@ -810,10 +810,7 @@ where
             Signature::Array(_) => self.visit_array(visitor),
             Signature::Structure(_) => self.visit_struct(visitor),
             Signature::Variant => self.visit_variant_as_seq(visitor),
-            s => Err(Error::invalid_value(
-                Unexpected::Str(&s.to_string()),
-                &"a Variant signature",
-            )),
+            _ => Err(Error::invalid_type(Unexpected::Seq, &self)),
         }
     }
 
@@ -824,12 +821,7 @@ where
         let (key_signature, value_signature) = match &self.signature {
             Signature::Dict { key, value } => (key.signature().clone(), value.signature().clone()),
             Signature::Variant => return self.visit_variant_as_map(visitor),
-            _ => {
-                return Err(Error::invalid_type(
-                    Unexpected::Str(&self.signature.to_string()),
-                    &"a dict signature",
-                ));
-            }
+            _ => return Err(Error::invalid_type(Unexpected::Map, &self)),
         };
 
         let mut dict = Dict::new_full_signature(self.signature);
@@ -940,6 +932,27 @@ mod tests {
         serde_json::from_str::<Variant<'_>>(r#"{"signature":"o","value":"not\/a path"}"#)
             .unwrap_err();
         serde_json::from_str::<Variant<'_>>(r#"{"signature":"ai","value":"a\nb"}"#).unwrap_err();
+    }
+
+    #[test]
+    fn errors_name_the_value_and_its_signature() {
+        for (json, error) in [
+            (
+                r#"{"signature":"ai","value":"x"}"#,
+                r#"invalid type: string "x", expected a value of signature `ai`"#,
+            ),
+            (
+                r#"{"signature":"a{sv}","value":[1]}"#,
+                "invalid type: sequence, expected a value of signature `a{sv}`",
+            ),
+            (
+                r#"{"signature":"ai","value":{"x":1}}"#,
+                "invalid type: map, expected a value of signature `ai`",
+            ),
+        ] {
+            let actual = serde_json::from_str::<Variant<'_>>(json).unwrap_err();
+            assert!(actual.to_string().starts_with(error), "{actual}");
+        }
     }
 
     #[test]
