@@ -818,7 +818,6 @@ where
             Signature::Signature => Signature::try_from(v)
                 .map(Variant::Signature)
                 .map_err(Error::custom),
-            Signature::ObjectPath => Ok(Variant::ObjectPath(ObjectPath::from_str_unchecked(v))),
             _ => {
                 let expected = format!(
                     "`{}`, `{}` or `{}`",
@@ -896,13 +895,12 @@ where
                 ));
             }
         };
-        let visitor = ValueSeed::<T> {
+        let seed = ValueSeed::<T> {
             signature: &child_signature,
             phantom: PhantomData,
         };
 
-        deserializer
-            .deserialize_any(visitor)
+        seed.deserialize(deserializer)
             .map(|v| Variant::Maybe(Maybe::just_full_signature(v, self.signature)))
     }
 
@@ -926,7 +924,10 @@ where
     where
         D: Deserializer<'de>,
     {
-        deserializer.deserialize_any(self)
+        match self.signature {
+            Signature::ObjectPath => ObjectPath::deserialize(deserializer).map(Variant::ObjectPath),
+            _ => deserializer.deserialize_any(self),
+        }
     }
 }
 
