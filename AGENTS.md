@@ -29,12 +29,11 @@ Besides the library and its test suite (`zgvariant/tests/`), the repository also
 - **Formatting**: `cargo +nightly fmt` (the repo's `.rustfmt.toml` uses nightly-only options).
 - **MSRV**: 1.89.
 - **Line length**: 100 chars, in code and docs alike.
-- **Changelog**: `CHANGELOG.md` is managed by [release-plz] — do not hand-edit it. Write a good
-  commit message and release-plz will generate the entry at release time.
+- **Changelog**: `CHANGELOG.md` only changes in the commit of a release: do **not** edit it
+  otherwise. The entries of a release are written from the commit messages, so write good ones.
 - **Changelog-skip trailer**: end a commit message with a `Changelog: skip` git trailer to
   keep it out of the user-facing changelog (use for AI-workflow artifacts such as design docs
   and implementation plans).
 
-[release-plz]: https://release-plz.ieni.dev/
 [GVariant]: https://developer.gnome.org/documentation/specifications/gvariant-specification-1.0.html
 [zbus]: https://github.com/z-galaxy/zbus
