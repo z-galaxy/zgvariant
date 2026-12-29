@@ -674,7 +674,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
 /// The fields of a variant, in the formats that name them.
 #[derive(serde::Deserialize)]
 #[serde(field_identifier, rename_all = "lowercase")]
-enum Field {
+pub(crate) enum Field {
     Signature,
     Value,
     #[serde(other)]
