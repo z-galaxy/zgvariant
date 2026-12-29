@@ -762,18 +762,6 @@ where
     }
 }
 
-macro_rules! value_seed_basic_method {
-    ($name:ident, $type:ty) => {
-        #[inline]
-        fn $name<E>(self, value: $type) -> Result<Variant<'static>, E>
-        where
-            E: serde::de::Error,
-        {
-            Ok(value.into())
-        }
-    };
-}
-
 impl<'de, T> Visitor<'de> for ValueSeed<'_, T>
 where
     T: Deserialize<'de>,
@@ -782,23 +770,6 @@ where
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "a value of signature `{}`", self.signature)
-    }
-
-    value_seed_basic_method!(visit_bool, bool);
-    value_seed_basic_method!(visit_i16, i16);
-    value_seed_basic_method!(visit_i64, i64);
-    value_seed_basic_method!(visit_u8, u8);
-    value_seed_basic_method!(visit_u16, u16);
-    value_seed_basic_method!(visit_u32, u32);
-    value_seed_basic_method!(visit_u64, u64);
-    value_seed_basic_method!(visit_f64, f64);
-
-    #[inline]
-    fn visit_i32<E>(self, value: i32) -> Result<Variant<'de>, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(value.into())
     }
 
     fn visit_seq<V>(self, visitor: V) -> Result<Variant<'de>, V::Error>
@@ -884,7 +855,20 @@ where
     where
         D: Deserializer<'de>,
     {
+        // Request the signature's type explicitly: JSON object keys are strings, so numeric keys
+        // need the corresponding typed deserializer. Serde's implementations of the numeric types
+        // also convert a number that a format hands out as another type, such as JSON's `u64`s,
+        // checking its range.
         match self.signature {
+            Signature::U8 => u8::deserialize(deserializer).map(Variant::U8),
+            Signature::Bool => bool::deserialize(deserializer).map(Variant::Bool),
+            Signature::I16 => i16::deserialize(deserializer).map(Variant::I16),
+            Signature::U16 => u16::deserialize(deserializer).map(Variant::U16),
+            Signature::I32 => i32::deserialize(deserializer).map(Variant::I32),
+            Signature::U32 => u32::deserialize(deserializer).map(Variant::U32),
+            Signature::I64 => i64::deserialize(deserializer).map(Variant::I64),
+            Signature::U64 => u64::deserialize(deserializer).map(Variant::U64),
+            Signature::F64 => f64::deserialize(deserializer).map(Variant::F64),
             Signature::Str => Str::deserialize(deserializer).map(Variant::Str),
             Signature::Signature => Signature::deserialize(deserializer).map(Variant::Signature),
             Signature::ObjectPath => ObjectPath::deserialize(deserializer).map(Variant::ObjectPath),
@@ -935,6 +919,51 @@ mod tests {
     }
 
     #[test]
+    fn numbers_deserialize_as_the_types_of_their_signatures() {
+        // JSON hands out each integer as a `u64` or an `i64`, and each key of an object as a
+        // string.
+        let values = [
+            Variant::U8(1),
+            Variant::Bool(true),
+            Variant::I16(-2),
+            Variant::U16(3),
+            Variant::I32(-4),
+            Variant::U32(5),
+            Variant::I64(-6),
+            Variant::U64(7),
+            Variant::F64(1.5),
+            Variant::from(vec![1_i32, -2]),
+            Variant::from(vec![1_u16, 2]),
+            Variant::from(vec![0.5_f64]),
+            Variant::from((1_i32, 2_u32)),
+            Variant::from(HashMap::from([(1_u32, 2_u16)])),
+            Variant::from(HashMap::from([(-1_i64, true)])),
+            Variant::from(HashMap::from([("key", Variant::from(7_u32))])),
+            Variant::new(Variant::from(-8_i16)),
+        ];
+        for value in values {
+            let json = serde_json::to_string(&value).unwrap();
+            let decoded: Variant<'_> = serde_json::from_str(&json).unwrap();
+
+            assert_eq!(decoded, value, "{json}");
+        }
+
+        // An integer for a `d`, as serde takes one for an `f64`.
+        let value: Variant<'_> = serde_json::from_str(r#"{"signature":"d","value":2}"#).unwrap();
+        assert_eq!(value, Variant::F64(2.));
+        for json in [
+            r#"{"signature":"y","value":256}"#,
+            r#"{"signature":"u","value":-1}"#,
+            r#"{"signature":"i","value":1.5}"#,
+            r#"{"signature":"b","value":1}"#,
+            r#"{"signature":"s","value":5}"#,
+            r#"{"signature":"ai","value":[1,"x"]}"#,
+        ] {
+            serde_json::from_str::<Variant<'_>>(json).unwrap_err();
+        }
+    }
+
+    #[test]
     fn errors_name_the_value_and_its_signature() {
         for (json, error) in [
             (
@@ -948,6 +977,10 @@ mod tests {
             (
                 r#"{"signature":"ai","value":{"x":1}}"#,
                 "invalid type: map, expected a value of signature `ai`",
+            ),
+            (
+                r#"{"signature":"ai","value":5}"#,
+                "invalid type: integer `5`, expected a value of signature `ai`",
             ),
         ] {
             let actual = serde_json::from_str::<Variant<'_>>(json).unwrap_err();
