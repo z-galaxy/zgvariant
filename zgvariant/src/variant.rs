@@ -9,8 +9,8 @@ use core::{
 
 use serde::{
     de::{
-        Deserialize, DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Unexpected,
-        Visitor,
+        Deserialize, DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess,
+        Unexpected, Visitor,
     },
     ser::{
         Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeTupleStruct, Serializer,
@@ -629,21 +629,56 @@ impl<'de> Visitor<'de> for ValueVisitor {
             .ok_or_else(|| Error::invalid_value(Unexpected::Other("nothing"), &"a Variant value"))
     }
 
-    fn visit_map<V>(self, mut visitor: V) -> Result<Variant<'de>, V::Error>
+    fn visit_map<V>(self, mut map: V) -> Result<Variant<'de>, V::Error>
     where
         V: MapAccess<'de>,
     {
-        let (_, signature) = visitor.next_entry::<&str, Signature>()?.ok_or_else(|| {
-            Error::invalid_value(Unexpected::Other("nothing"), &"a Variant signature")
-        })?;
-        let _ = visitor.next_key::<&str>()?;
+        let mut signature: Option<Signature> = None;
+        let mut value = None;
 
-        let seed = ValueSeed::<Variant<'_>> {
-            signature: &signature,
-            phantom: PhantomData,
-        };
-        visitor.next_value_seed(seed)
+        while let Some(field) = map.next_key()? {
+            match field {
+                Field::Signature => {
+                    if signature.replace(map.next_value()?).is_some() {
+                        return Err(Error::duplicate_field("signature"));
+                    }
+                }
+                Field::Value => {
+                    // The signature tells the type of the value, so it has to be known by now.
+                    let Some(signature) = &signature else {
+                        return Err(Error::custom(
+                            "the `signature` of a Variant has to come before its `value`",
+                        ));
+                    };
+                    let seed = ValueSeed::<Variant<'_>> {
+                        signature,
+                        phantom: PhantomData,
+                    };
+                    if value.replace(map.next_value_seed(seed)?).is_some() {
+                        return Err(Error::duplicate_field("value"));
+                    }
+                }
+                Field::Unknown => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+
+        if signature.is_none() {
+            return Err(Error::missing_field("signature"));
+        }
+        value.ok_or_else(|| Error::missing_field("value"))
     }
+}
+
+/// The fields of a variant, in the formats that name them.
+#[derive(serde::Deserialize)]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum Field {
+    Signature,
+    Value,
+    #[serde(other)]
+    Unknown,
 }
 
 pub(crate) struct SignatureSeed<'sig> {
@@ -908,6 +943,65 @@ mod tests {
 
     use super::*;
     use crate::{LE, serialized::Context, to_bytes};
+
+    #[test]
+    fn the_fields_are_told_apart_by_their_names() {
+        for json in [
+            r#"{"signature":"g","value":"s"}"#,
+            r#"{"x":[1],"signature":"g","y":null,"value":"s","z":{"signature":"o"}}"#,
+        ] {
+            let value: Variant<'_> = serde_json::from_str(json).unwrap();
+            assert_eq!(value, Variant::from(Signature::Str), "{json}");
+        }
+
+        for (json, error) in [
+            (
+                r#"{"value":"g","signature":"s"}"#,
+                "the `signature` of a Variant has to come before its `value`",
+            ),
+            (r#"{"signature":"s"}"#, "missing field `value`"),
+            (r#"{"x":"s"}"#, "missing field `signature`"),
+            (
+                r#"{"signature":"s","signature":"g","value":"s"}"#,
+                "duplicate field `signature`",
+            ),
+            (
+                r#"{"signature":"s","value":"a","value":"b"}"#,
+                "duplicate field `value`",
+            ),
+        ] {
+            let actual = serde_json::from_str::<Variant<'_>>(json).unwrap_err();
+            assert!(actual.to_string().starts_with(error), "{actual}");
+        }
+
+        // Serde's buffer of the fields panics if it's asked for a value that isn't there.
+        let json = r#"{"kind":"Variant","signature":"s"}"#;
+        let error = serde_json::from_str::<Tagged>(json).unwrap_err();
+        assert_eq!(error.to_string(), "missing field `value`");
+    }
+
+    #[test]
+    fn deserializes_from_json_that_lends_out_no_strings() {
+        let values = [
+            Variant::from("a"),
+            Variant::from(ObjectPath::try_from("/a/b").unwrap()),
+            Variant::from(Signature::try_from("ay").unwrap()),
+            Variant::from(vec!["a", "b"]),
+            Variant::from(("a", 1_u8)),
+            Variant::from(HashMap::from([("key", Variant::from(7_u32))])),
+            Variant::from(Some("a")),
+            Variant::new(Variant::from("a")),
+        ];
+        for value in values {
+            let json = serde_json::to_value(&value).unwrap();
+            let decoded: OwnedVariant = serde_json::from_value(json).unwrap();
+            assert_eq!(*decoded, value);
+
+            let json = serde_json::to_string(&value).unwrap();
+            let decoded: OwnedVariant = serde_json::from_reader(json.as_bytes()).unwrap();
+            assert_eq!(*decoded, value);
+        }
+    }
 
     #[test]
     fn strings_deserialize_where_they_cant_be_borrowed() {
