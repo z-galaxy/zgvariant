@@ -887,17 +887,14 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for StructureDeserializer<'d, 'de, 'sig> {
                 // even if it's non-fixed-sized.
                 self.end
             } else {
-                let end = self
-                    .offset_size
-                    .read_last_offset_from_buffer(subslice(self.de.0.bytes, self.start..self.end)?)
-                    + self.start;
+                // The offsets are at the end of the structure, that of the first field last.
+                // Nothing has checked yet that the structure has room for all of them.
                 let offset_size = self.offset_size as usize;
-                if offset_size > self.end {
-                    return Err(serde::de::Error::invalid_length(
-                        offset_size,
-                        &format!("< {}", self.end).as_str(),
-                    ));
+                let rest = subslice(self.de.0.bytes, self.start..self.end)?;
+                if rest.len() < offset_size {
+                    return Err(Error::MissingFramingOffset);
                 }
+                let end = self.offset_size.read_last_offset_from_buffer(rest) + self.start;
 
                 self.end -= offset_size;
                 self.offsets_len += offset_size;
