@@ -18,7 +18,7 @@ use serde::{
 };
 
 use crate::{
-    Array, Basic, Dict, DynamicType, Maybe, ObjectPath, OwnedVariant, Signature, Str, Structure,
+    Array, Dict, DynamicType, Maybe, ObjectPath, OwnedVariant, Signature, Str, Structure,
     StructureBuilder, Type, array_display_fmt, dict_display_fmt, maybe_display_fmt,
     structure_display_fmt, utils::*,
 };
@@ -801,38 +801,6 @@ where
         Ok(value.into())
     }
 
-    #[inline]
-    fn visit_str<E>(self, value: &str) -> Result<Variant<'de>, E>
-    where
-        E: serde::de::Error,
-    {
-        self.visit_string(String::from(value))
-    }
-
-    fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E>
-    where
-        E: Error,
-    {
-        match &self.signature {
-            Signature::Str => Ok(Variant::Str(Str::from(v))),
-            Signature::Signature => Signature::try_from(v)
-                .map(Variant::Signature)
-                .map_err(Error::custom),
-            _ => {
-                let expected = format!(
-                    "`{}`, `{}` or `{}`",
-                    <&str>::SIGNATURE_STR,
-                    Signature::SIGNATURE_STR,
-                    ObjectPath::SIGNATURE_STR,
-                );
-                Err(Error::invalid_type(
-                    Unexpected::Str(&self.signature.to_string()),
-                    &expected.as_str(),
-                ))
-            }
-        }
-    }
-
     fn visit_seq<V>(self, visitor: V) -> Result<Variant<'de>, V::Error>
     where
         V: SeqAccess<'de>,
@@ -925,6 +893,8 @@ where
         D: Deserializer<'de>,
     {
         match self.signature {
+            Signature::Str => Str::deserialize(deserializer).map(Variant::Str),
+            Signature::Signature => Signature::deserialize(deserializer).map(Variant::Signature),
             Signature::ObjectPath => ObjectPath::deserialize(deserializer).map(Variant::ObjectPath),
             _ => deserializer.deserialize_any(self),
         }
@@ -954,6 +924,23 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn strings_deserialize_where_they_cant_be_borrowed() {
+        // `serde_json` can't borrow a string from the input when it has to unescape it.
+        let value: Variant<'_> =
+            serde_json::from_str(r#"{"signature":"s","value":"a\nb"}"#).unwrap();
+        assert_eq!(value, Variant::from("a\nb"));
+        let value: Variant<'_> =
+            serde_json::from_str(r#"{"signature":"o","value":"\/a\/b"}"#).unwrap();
+        assert_eq!(value, Variant::from(ObjectPath::try_from("/a/b").unwrap()));
+        let value: Variant<'_> =
+            serde_json::from_str(r#"{"signature":"g","value":"a\u0079"}"#).unwrap();
+        assert_eq!(value, Variant::from(Signature::try_from("ay").unwrap()));
+        serde_json::from_str::<Variant<'_>>(r#"{"signature":"o","value":"not\/a path"}"#)
+            .unwrap_err();
+        serde_json::from_str::<Variant<'_>>(r#"{"signature":"ai","value":"a\nb"}"#).unwrap_err();
+    }
 
     #[test]
     fn value_display() {
