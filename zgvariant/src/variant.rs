@@ -817,17 +817,11 @@ where
     where
         D: Deserializer<'de>,
     {
-        let child_signature = match &self.signature {
-            Signature::Maybe(child) => child.signature().clone(),
-            _ => {
-                return Err(Error::invalid_type(
-                    Unexpected::Str(&self.signature.to_string()),
-                    &"a maybe signature",
-                ));
-            }
+        let Signature::Maybe(child) = self.signature else {
+            return Err(Error::invalid_type(Unexpected::Option, &self));
         };
         let seed = ValueSeed::<T> {
-            signature: &child_signature,
+            signature: child,
             phantom: PhantomData,
         };
 
@@ -839,9 +833,21 @@ where
     where
         E: Error,
     {
+        let Signature::Maybe(_) = self.signature else {
+            return Err(Error::invalid_type(Unexpected::Option, &self));
+        };
         let value = Maybe::nothing_full_signature(self.signature);
 
         Ok(Variant::Maybe(value))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        // Serde reads some values from a buffer, such as that of an enum with a tag. The buffer
+        // hands out JSON's `null` as a unit.
+        self.visit_none()
     }
 }
 
@@ -872,6 +878,7 @@ where
             Signature::Str => Str::deserialize(deserializer).map(Variant::Str),
             Signature::Signature => Signature::deserialize(deserializer).map(Variant::Signature),
             Signature::ObjectPath => ObjectPath::deserialize(deserializer).map(Variant::ObjectPath),
+            Signature::Maybe(_) => deserializer.deserialize_option(self),
             _ => deserializer.deserialize_any(self),
         }
     }
@@ -900,6 +907,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::{LE, serialized::Context, to_bytes};
 
     #[test]
     fn strings_deserialize_where_they_cant_be_borrowed() {
@@ -964,6 +972,43 @@ mod tests {
     }
 
     #[test]
+    fn maybes_round_trip() {
+        let values = [
+            Variant::from(Some(5_u32)),
+            Variant::from(None::<u32>),
+            Variant::from(Some("a")),
+            Variant::from(None::<&str>),
+            Variant::from(Some(vec![1_i32, -2])),
+            Variant::from(Some((1_u8, true))),
+            Variant::from(Some(HashMap::from([(1_u16, "a")]))),
+            Variant::from(Some(Some(5_u32))),
+            Variant::from((Some(-1_i16), None::<i16>)),
+            Variant::from(HashMap::from([("key", Some(1_u64))])),
+            Variant::new(Variant::from(Some(5_u32))),
+        ];
+        for value in values {
+            assert_eq!(from_gvariant(&value), value);
+            assert_eq!(from_json(&value), value);
+        }
+
+        // JSON has the same `null` for a `Nothing` and for a `Just` that holds one.
+        let value = Variant::from(Some(None::<u32>));
+        assert_eq!(from_gvariant(&value), value);
+        assert_eq!(from_json(&value), Variant::from(None::<Option<u32>>));
+
+        // Serde's buffer has the `null` as a unit.
+        let json = r#"{"kind":"Variant","signature":"mu","value":null}"#;
+        let Tagged::Variant(value) = serde_json::from_str(json).unwrap();
+        assert_eq!(*value, Variant::from(None::<u32>));
+
+        // Only a `Maybe` can be a `Nothing`.
+        for signature in ["u", "s", "ai", "(i)", "a{sv}", "v"] {
+            let json = format!(r#"{{"signature":"{signature}","value":null}}"#);
+            serde_json::from_str::<Variant<'_>>(&json).unwrap_err();
+        }
+    }
+
+    #[test]
     fn errors_name_the_value_and_its_signature() {
         for (json, error) in [
             (
@@ -981,6 +1026,10 @@ mod tests {
             (
                 r#"{"signature":"ai","value":5}"#,
                 "invalid type: integer `5`, expected a value of signature `ai`",
+            ),
+            (
+                r#"{"signature":"ai","value":null}"#,
+                "invalid type: Option value, expected a value of signature `ai`",
             ),
         ] {
             let actual = serde_json::from_str::<Variant<'_>>(json).unwrap_err();
@@ -1160,5 +1209,28 @@ mod tests {
             .to_string(),
             s,
         );
+    }
+
+    /// `value`, encoded in the GVariant format and decoded again.
+    fn from_gvariant(value: &Variant<'_>) -> Variant<'static> {
+        let encoded = to_bytes(Context::new(LE, 0), value).unwrap();
+
+        encoded.deserialize::<OwnedVariant>().unwrap().0.into()
+    }
+
+    /// `value`, encoded in JSON and decoded again.
+    fn from_json(value: &Variant<'_>) -> Variant<'static> {
+        let encoded = serde_json::to_string(value).unwrap();
+
+        serde_json::from_str::<OwnedVariant>(&encoded)
+            .unwrap()
+            .into()
+    }
+
+    /// An enum whose fields serde reads from a buffer.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(tag = "kind")]
+    enum Tagged {
+        Variant(OwnedVariant),
     }
 }
