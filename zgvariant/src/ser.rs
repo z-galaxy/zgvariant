@@ -561,6 +561,8 @@ where
                 "`s` or `u`".to_string(),
             ));
         }
+        // The deserializer counts the structure before it reads the index, so count it here too.
+        self.0.container_depths.inc_structure()?;
         self.0.add_padding(self.0.signature.alignment_gvariant())?;
 
         Ok(())
@@ -710,6 +712,7 @@ where
             // The offsets are all those of the fields, counted from the start of the data.
             struct_ser.ser.0.add_padding(data.alignment_gvariant())?;
             struct_ser.signature = data;
+            struct_ser.container_depths = struct_ser.container_depths.inc_structure()?;
             struct_ser.start = struct_ser.ser.0.bytes_written;
             struct_ser.field_idx = 0;
         }

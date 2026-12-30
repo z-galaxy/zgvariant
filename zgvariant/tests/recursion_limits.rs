@@ -1,7 +1,10 @@
-use serde::Serialize;
+use std::fmt::Debug;
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use zgvariant::{
-    Error, LE, MaxDepthExceeded, Signature, Variant, serialized::Context, to_bytes,
-    to_bytes_for_signature,
+    Error, LE, MaxDepthExceeded, Signature, Variant,
+    serialized::{Context, Data},
+    to_bytes, to_bytes_for_signature,
 };
 
 #[test]
@@ -60,43 +63,80 @@ fn recursion_limits() {
     // * Test deserializers.
 }
 
-// Each newtype variant adds one structure. Check both sides of the limit of 32 nested structures.
+// Check both sides of the limit of 32 nested structures. Each newtype variant adds one structure,
+// and each struct variant adds two. The unit variant next to them adds one, even though it is only
+// its index.
 #[test]
 fn enum_variants() {
-    #[derive(Serialize)]
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
     enum NewType {
+        Unit,
         Number(u32),
         Nested(Box<NewType>),
     }
 
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum Fields {
+        Unit,
+        Number { value: u32 },
+        Nested { value: Box<Fields> },
+    }
+
+    let unit_bytes: &[u8] = &[0, 0, 0, 0];
+    let number_bytes: &[u8] = &[1, 0, 0, 0, 7, 0, 0, 0];
+    // The index of `Nested`.
+    let nested_bytes = [2, 0, 0, 0];
+
     for (num_variants, fits) in [(32, true), (33, false)] {
-        let value = (1..num_variants).fold(NewType::Number(7), |value, _| {
-            NewType::Nested(Box::new(value))
-        });
         let signature = (0..num_variants).fold(Signature::U32, |data, _| {
             Signature::structure([Signature::U32, data])
         });
-        assert_structures_fit(&value, &signature, num_variants, fits);
+        for (innermost, bytes) in [
+            (NewType::Unit, unit_bytes),
+            (NewType::Number(7), number_bytes),
+        ] {
+            let value =
+                (1..num_variants).fold(innermost, |value, _| NewType::Nested(Box::new(value)));
+            let bytes = [&nested_bytes.repeat(num_variants - 1), bytes].concat();
+            assert_structures_fit(&value, &signature, &bytes, fits);
+        }
+    }
+    for (num_variants, fits) in [(16, true), (17, false)] {
+        let signature = (0..num_variants).fold(Signature::U32, |field, _| {
+            Signature::structure([Signature::U32, Signature::structure([field])])
+        });
+        for (innermost, bytes) in [
+            (Fields::Unit, unit_bytes),
+            (Fields::Number { value: 7 }, number_bytes),
+        ] {
+            let value = (1..num_variants).fold(innermost, |value, _| Fields::Nested {
+                value: Box::new(value),
+            });
+            let bytes = [&nested_bytes.repeat(num_variants - 1), bytes].concat();
+            assert_structures_fit(&value, &signature, &bytes, fits);
+        }
     }
 }
 
-/// Assert that `value`, the number 7 in `num_variants` nested enum variants, serializes. If `fits`
-/// is `false`, the value has too many nested structures. Assert that it fails then.
-fn assert_structures_fit<T>(value: &T, signature: &Signature, num_variants: usize, fits: bool)
+/// Assert that `value` serializes to `bytes`, and that these deserialize to `value`. If `fits` is
+/// `false`, the value has too many nested structures. Assert that both fail then.
+fn assert_structures_fit<T>(value: &T, signature: &Signature, bytes: &[u8], fits: bool)
 where
-    T: Serialize,
+    T: Debug + PartialEq + Serialize + DeserializeOwned,
 {
-    // The indexes of the variants, followed by the number.
-    let mut bytes = [1, 0, 0, 0].repeat(num_variants - 1);
-    bytes.extend([0, 0, 0, 0, 7, 0, 0, 0]);
-
     let ctxt = Context::new(LE, 0);
     let encoded = to_bytes_for_signature(ctxt, signature, value);
+    let data = Data::new(bytes, ctxt);
+    let decoded = data.deserialize_for_signature::<_, T>(signature);
 
     if fits {
         assert_eq!(encoded.unwrap().bytes(), bytes);
+        let (decoded, len) = decoded.unwrap();
+        assert_eq!(&decoded, value);
+        assert_eq!(len, bytes.len());
     } else {
         let error = Error::MaxDepthExceeded(MaxDepthExceeded::Structure);
         assert_eq!(encoded.unwrap_err(), error);
+        assert_eq!(decoded.unwrap_err(), error);
     }
 }

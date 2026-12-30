@@ -523,11 +523,15 @@ impl<'de, 'd, 'sig> de::Deserializer<'de> for &'d mut Deserializer<'de, 'sig> {
         let alignment = signature.alignment_gvariant();
         self.0.parse_padding(alignment)?;
         let start = self.0.pos;
+        // A variant that holds data is a structure of its index and its data.
+        let container_depths = self.0.container_depths;
+        self.0.container_depths = container_depths.inc_structure()?;
 
         let v = visitor.visit_enum(crate::de::Enum {
             de: &mut *self,
             name,
         })?;
+        self.0.container_depths = container_depths;
 
         // A structure of a fixed size has padding at its end. A unit variant isn't a structure,
         // even if the signature is that of one: only its index is encoded.
