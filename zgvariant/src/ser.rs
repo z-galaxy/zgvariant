@@ -795,6 +795,11 @@ where
             None => return Ok(()),
         };
 
+        // A structure without fields is a zero byte.
+        if matches!(self.signature, Signature::Structure(fields) if fields.is_empty()) {
+            ().serialize(&mut *self.ser)?;
+        }
+
         if self.signature.is_fixed_sized() {
             debug_assert!(offsets.is_empty());
             let alignment = self.signature.alignment_gvariant();

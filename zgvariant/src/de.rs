@@ -850,6 +850,10 @@ impl<'d, 'de, 'sig> StructureDeserializer<'d, 'de, 'sig> {
         let start = de.0.pos;
         let end = de.0.bytes.len();
         let offset_size = FramingOffsetSize::for_encoded_container(end - start);
+        // A structure without fields is a zero byte.
+        if num_fields == 0 {
+            let _: () = serde::Deserialize::deserialize(&mut *de)?;
+        }
 
         Ok(Self {
             de,
