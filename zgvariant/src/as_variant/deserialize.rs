@@ -1,9 +1,9 @@
 use core::str;
 use std::marker::PhantomData;
 
-use serde::de::{Deserializer, SeqAccess, Visitor};
+use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
-use crate::{Signature, Type};
+use crate::{Signature, Type, variant::Field};
 
 /// A wrapper to deserialize a value to `T: Type + serde::Deserialize`.
 ///
@@ -65,16 +65,62 @@ impl<'de, T: Type + serde::Deserialize<'de>> Visitor<'de> for DeserializeValueVi
         let sig: Signature = seq
             .next_element()?
             .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
-        if T::SIGNATURE != &sig {
-            return Err(serde::de::Error::invalid_value(
-                serde::de::Unexpected::Str(&sig.to_string()),
-                &"the value signature",
-            ));
-        }
+        check_signature::<T, _>(&sig)?;
 
         seq.next_element()?
             .ok_or_else(|| serde::de::Error::invalid_length(1, &self))
     }
+
+    // `Serialize` writes a struct. The GVariant format hands it back as the sequence above, and a
+    // self-describing format as a map, whose fields can come in any order.
+    fn visit_map<V>(self, mut map: V) -> Result<Self::Value, V::Error>
+    where
+        V: MapAccess<'de>,
+    {
+        let mut signature = None;
+        let mut value = None;
+
+        while let Some(field) = map.next_key()? {
+            match field {
+                Field::Signature => {
+                    let new: Signature = map.next_value()?;
+                    check_signature::<T, _>(&new)?;
+                    if signature.replace(new).is_some() {
+                        return Err(serde::de::Error::duplicate_field("signature"));
+                    }
+                }
+                Field::Value => {
+                    if value.replace(map.next_value()?).is_some() {
+                        return Err(serde::de::Error::duplicate_field("value"));
+                    }
+                }
+                Field::Unknown => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+
+        if signature.is_none() {
+            return Err(serde::de::Error::missing_field("signature"));
+        }
+        value.ok_or_else(|| serde::de::Error::missing_field("value"))
+    }
+}
+
+/// Check that the signature that came with a value is that of `T`.
+fn check_signature<T, E>(signature: &Signature) -> Result<(), E>
+where
+    T: Type,
+    E: serde::de::Error,
+{
+    if signature == T::SIGNATURE {
+        return Ok(());
+    }
+
+    Err(E::invalid_value(
+        serde::de::Unexpected::Str(&signature.to_string()),
+        &format!("a value of signature `{}`", T::SIGNATURE).as_str(),
+    ))
 }
 
 impl<'de, T: Type + serde::Deserialize<'de>> Type for Deserialize<'de, T> {
@@ -99,4 +145,46 @@ where
     T: serde::Deserialize<'de> + Type + 'de,
 {
     deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::as_variant::Serialize;
+
+    #[test]
+    fn json_round_trip() {
+        let json = serde_json::to_string(&Serialize(&42_u32)).unwrap();
+        assert_eq!(json, r#"{"signature":"u","value":42}"#);
+        assert_eq!(from_json::<u32>(&json).unwrap(), 42);
+
+        // The two fields can come in any order.
+        let json = r#"{"value":42,"signature":"u"}"#;
+        assert_eq!(from_json::<u32>(json).unwrap(), 42);
+    }
+
+    #[test]
+    fn invalid_json() {
+        for (json, expected) in [
+            // The signature is checked before the value, unless that comes first.
+            (r#"{"signature":"s","value":"a"}"#, "signature `u`"),
+            (r#"{"value":42,"signature":"s"}"#, "signature `u`"),
+            (r#"{"value":42}"#, "missing field `signature`"),
+            (r#"{"signature":"u"}"#, "missing field `value`"),
+            (
+                r#"{"signature":"u","signature":"u"}"#,
+                "duplicate field `signature`",
+            ),
+        ] {
+            let error = from_json::<u32>(json).unwrap_err().to_string();
+            assert!(error.contains(expected), "{json}: {error}");
+        }
+    }
+
+    fn from_json<T>(json: &str) -> serde_json::Result<T>
+    where
+        T: Type + serde::de::DeserializeOwned,
+    {
+        serde_json::from_str::<Deserialize<'_, T>>(json).map(|value| value.0)
+    }
 }

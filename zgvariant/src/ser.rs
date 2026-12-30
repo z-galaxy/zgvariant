@@ -556,10 +556,6 @@ where
             None => return Ok(()),
         };
         let array_len = self.ser.0.bytes_written - self.start;
-        if array_len == 0 {
-            // Empty sequence
-            return Ok(());
-        }
 
         offsets.write_all(&mut self.ser.0, array_len)?;
 
@@ -772,10 +768,6 @@ where
         }
 
         let struct_len = self.ser.0.bytes_written - self.start;
-        if struct_len == 0 {
-            // Empty sequence
-            return Ok(());
-        }
         if offsets.peek() == Some(struct_len) {
             // For structs, we don't want offset of last element
             offsets.pop();

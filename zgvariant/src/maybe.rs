@@ -7,6 +7,9 @@ use crate::{Error, Signature, Type, Variant, value_display_fmt};
 ///
 /// API is provided to convert from, and to `Option<T>`.
 ///
+/// Some formats, such as JSON, write a `Just` that holds a `Nothing` the same way as a `Nothing`.
+/// So it's deserialized as a `Nothing` from them.
+///
 /// [`Variant`]: enum.Variant.html
 #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Maybe<'a> {
