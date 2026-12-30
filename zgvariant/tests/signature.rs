@@ -1,5 +1,5 @@
 use zgvariant::{
-    LE, Signature, StructureBuilder, Type, Variant, as_variant,
+    Error, LE, Signature, StructureBuilder, Type, Variant, as_variant,
     serialized::{Context, Data},
     signature, to_bytes,
 };
@@ -67,4 +67,31 @@ fn longest_signature_in_a_variant() {
             "invalid length 256, expected a signature of at most 255 bytes"
         );
     }
+}
+
+/// A variant's signature must describe exactly one type.
+#[test]
+fn variants_of_no_type_or_several() {
+    let ctxt = Context::new(LE, 0);
+    // A variant whose value is 2 bytes.
+    let variant = |signature| Data::new(format!("\x07\x08\0{signature}").into_bytes(), ctxt);
+
+    let expected = Variant::new((7_u8, 8_u8));
+    let data = variant("(yy)");
+    assert_eq!(data.deserialize::<Variant<'_>>().unwrap().0, expected);
+
+    for signature in ["yy", "(y)(y)"] {
+        assert!(matches!(
+            variant(signature).deserialize::<Variant<'_>>(),
+            Err(Error::SignatureParse(_))
+        ));
+    }
+    assert!(matches!(
+        variant("yy").deserialize::<as_variant::Deserialize<'_, (u8, u8)>>(),
+        Err(Error::SignatureParse(_))
+    ));
+    assert!(matches!(
+        to_bytes(ctxt, &as_variant::Serialize(&())),
+        Err(Error::SignatureParse(_))
+    ));
 }

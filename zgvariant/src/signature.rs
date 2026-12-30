@@ -25,7 +25,10 @@ impl From<Signature> for crate::Variant<'static> {
     }
 }
 
-/// Parse the signature of the value in a variant.
+/// Parse the signature of the value in a variant, which must describe exactly one type.
+///
+/// [`Signature::from_bytes`] treats an empty signature as [`Signature::Unit`] and several types as
+/// the fields of a structure.
 pub(crate) fn variant_signature(bytes: &[u8]) -> crate::Result<Signature> {
     if bytes.len() > MAX_VARIANT_SIGNATURE_LEN {
         return Err(de::Error::invalid_length(
@@ -34,7 +37,13 @@ pub(crate) fn variant_signature(bytes: &[u8]) -> crate::Result<Signature> {
         ));
     }
 
-    Ok(Signature::from_bytes(bytes)?)
+    let signature = Signature::from_bytes(bytes)?;
+    // The string of a structure has parentheses, which `bytes` lack if they hold several types.
+    if bytes.is_empty() || signature.string_len() != bytes.len() {
+        return Err(Error::InvalidSignature.into());
+    }
+
+    Ok(signature)
 }
 
 /// The limit that the D-Bus specification has for every signature.
