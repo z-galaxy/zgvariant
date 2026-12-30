@@ -2,10 +2,7 @@ use serde::{
     Serialize,
     ser::{self, SerializeMap, SerializeSeq, SerializeTuple},
 };
-use std::{
-    io::{Seek, Write},
-    str::FromStr,
-};
+use std::io::{Seek, Write};
 
 use crate::{
     Basic, DynamicType, Error, Result, Signature, WriteBytes,
@@ -13,6 +10,7 @@ use crate::{
     framing_offset_size::FramingOffsetSize,
     framing_offsets::FramingOffsets,
     serialized::{Context, Data, Size, Written},
+    signature::variant_signature,
     utils::*,
 };
 
@@ -339,7 +337,7 @@ where
         // Strings in GVariant format require no alignment.
 
         if matches!(self.0.signature, Signature::Variant) {
-            self.0.value_sign = Some(Signature::from_str(v)?);
+            self.0.value_sign = Some(variant_signature(v.as_bytes())?);
 
             // signature is serialized after the value in GVariant
             return Ok(());

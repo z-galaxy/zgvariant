@@ -71,6 +71,18 @@ use crate::{
 /// );
 /// ```
 ///
+/// # Limits
+///
+/// In the GVariant format, the signature of the value can have 255 bytes at most, as in D-Bus. If
+/// it's longer, encoding or decoding a `Variant` fails. For example, a structure in a `Variant` can
+/// have 253 fields at most. The GVariant specification has no such limit, but 1 MB of data with a
+/// long signature could take minutes to decode.
+///
+/// [`as_variant`] has the same limit. Other formats, such as JSON, have none, nor does a value that
+/// isn't in a variant.
+///
+/// [`as_variant`]: mod@crate::as_variant
+///
 /// # Memory
 ///
 /// A `Variant` takes 48 bytes on 64-bit targets and 24 on 32-bit ones, whatever the type of its
