@@ -296,8 +296,15 @@ where
         // `Signature::Fd` only exists on Unix (it's the D-Bus file-descriptor-index type, which
         // this crate doesn't support); route it to an error instead of silently mis-encoding it.
         #[cfg(unix)]
-        if matches!(self.0.signature, Signature::Fd) {
-            return Err(Error::UnsupportedType(self.0.signature.clone()));
+        {
+            let signature = match self.0.signature {
+                // An FD is no structure, but a signature written by hand can have one around it.
+                Signature::Structure(fields) => fields.get(0),
+                signature => Some(signature),
+            };
+            if matches!(signature, Some(Signature::Fd)) {
+                return Err(Error::UnsupportedType(self.0.signature.clone()));
+            }
         }
 
         self.0.prep_serialize_basic::<i32>()?;
@@ -384,10 +391,13 @@ where
         variant_index: u32,
         variant: &'static str,
     ) -> Result<()> {
-        if matches!(self.0.signature, Signature::Str) {
-            variant.serialize(self)
-        } else {
-            variant_index.serialize(self)
+        match self.0.signature {
+            Signature::Str => variant.serialize(self),
+            // A unit variant is no structure. Its index must not take the place of a string.
+            Signature::Structure(fields) if matches!(fields.get(0), Some(Signature::Str)) => Err(
+                Error::SignatureMismatch(self.0.signature.clone(), "`s` or `u`".to_string()),
+            ),
+            _ => variant_index.serialize(self),
         }
     }
 

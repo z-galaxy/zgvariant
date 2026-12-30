@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fmt::Debug};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use zgvariant::{BE, LE, Type, serialized::Context, to_bytes, to_bytes_for_signature};
+use zgvariant::{BE, Error, LE, Type, serialized::Context, to_bytes, to_bytes_for_signature};
 
 #[macro_use]
 mod common {
@@ -81,6 +81,13 @@ fn enums() {
     }
 }
 
+// A unit variant is no structure. If it could serialize with the signature of one that starts with
+// a string, the data would hold the index of the variant in place of that string.
+#[test]
+fn unit_variant_with_signature_of_structure() {
+    assert_mismatch("(s)", &Unit::First);
+}
+
 // Each variant is a structure. No more than 32 structures can be nested, but an array or a dict can
 // hold more variants than that.
 #[test]
@@ -113,6 +120,11 @@ fn arrays_of_variants_with_data() {
         &variants.collect::<BTreeMap<_, _>>(),
         &tuples.collect::<BTreeMap<_, _>>(),
     );
+}
+
+#[derive(Serialize)]
+enum Unit {
+    First,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -150,4 +162,13 @@ where
             assert_eq!(len, encoded.len());
         }
     }
+}
+
+/// Assert that `value` doesn't serialize with `signature`, because that isn't its signature.
+fn assert_mismatch<T>(signature: &str, value: &T)
+where
+    T: Serialize,
+{
+    let error = to_bytes_for_signature(Context::new(LE, 0), signature, value).unwrap_err();
+    assert!(matches!(error, Error::SignatureMismatch(..)), "{error:?}");
 }
