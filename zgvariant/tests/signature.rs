@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 use zgvariant::{
-    Error, LE, Signature, StructureBuilder, Type, Variant, as_variant,
+    Dict, Error, LE, Signature, StructureBuilder, Type, Variant, as_variant,
     serialized::{Context, Data},
     signature, to_bytes,
 };
@@ -94,4 +96,41 @@ fn variants_of_no_type_or_several() {
         to_bytes(ctxt, &as_variant::Serialize(&())),
         Err(Error::SignatureParse(_))
     ));
+}
+
+/// Maybes count toward the limit of 64 nested containers in a signature.
+#[test]
+fn nested_maybes() {
+    let ctxt = Context::new(LE, 0);
+    let decode = |outer, maybes| {
+        let signature = format!("{outer}{}y", "m".repeat(maybes));
+        let data = Data::new([signature.as_bytes(), b"\0"].concat(), ctxt);
+
+        data.deserialize::<Signature>()
+            .map(|(decoded, _)| assert_eq!(decoded, signature.as_str()))
+    };
+
+    decode("", 64).unwrap();
+    decode("a", 63).unwrap();
+    // Without the limit, the last one would overflow the stack.
+    for (outer, maybes) in [("", 65), ("a", 64), ("", 1_000_000)] {
+        let error = decode(outer, maybes).unwrap_err();
+        assert_eq!(error.to_string(), "Invalid signature");
+    }
+}
+
+/// A `Dict` with signatures as keys still has all of its entries after it's encoded and decoded.
+#[test]
+fn signatures_as_keys() {
+    let map: HashMap<Signature, u8> = ["y", "s", "as", "(yy)", "(ys)"]
+        .iter()
+        .zip(0..)
+        .map(|(signature, n)| (signature.parse().unwrap(), n))
+        .collect();
+
+    let encoded = to_bytes(Context::new(LE, 0), &Variant::from(Dict::from(map.clone()))).unwrap();
+    let Variant::Dict(dict) = encoded.deserialize().unwrap().0 else {
+        panic!("not a dictionary");
+    };
+    assert_eq!(HashMap::<Signature, u8>::try_from(dict).unwrap(), map);
 }
