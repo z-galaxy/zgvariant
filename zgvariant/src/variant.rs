@@ -715,18 +715,15 @@ impl SignatureSeed<'_> {
     where
         V: SeqAccess<'de>,
     {
-        let fields_signatures = match self.signature {
-            Signature::Structure(fields) => fields.iter(),
-            _ => {
-                return Err(Error::invalid_type(
-                    Unexpected::Str(&self.signature.to_string()),
-                    &"a structure signature",
-                ));
-            }
+        let Signature::Structure(fields) = self.signature else {
+            return Err(Error::invalid_type(
+                Unexpected::Str(&self.signature.to_string()),
+                &"a structure signature",
+            ));
         };
 
-        let mut builder = StructureBuilder::new();
-        for (i, field_signature) in fields_signatures.enumerate() {
+        let mut builder = StructureBuilder::with_capacity(fields.len());
+        for (i, field_signature) in fields.iter().enumerate() {
             let field = visitor
                 .next_element_seed(ValueSeed::<Variant<'_>> {
                     signature: field_signature,
@@ -1119,6 +1116,15 @@ mod tests {
             let actual = serde_json::from_str::<Variant<'_>>(json).unwrap_err();
             assert!(actual.to_string().starts_with(&error), "{actual}");
         }
+    }
+
+    #[test]
+    fn a_deserialized_structure_takes_no_memory_for_more_fields_than_it_has() {
+        let encoded = to_bytes(Context::new(LE, 0), &Variant::from((1_u8, "a"))).unwrap();
+        let (decoded, _) = encoded.deserialize::<Variant<'_>>().unwrap();
+
+        let fields = Structure::try_from(decoded).unwrap().into_fields();
+        assert_eq!(fields.capacity(), 2);
     }
 
     #[test]
