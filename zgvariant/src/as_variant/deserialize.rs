@@ -77,22 +77,23 @@ impl<'de, T: Type + serde::Deserialize<'de>> Visitor<'de> for DeserializeValueVi
     where
         V: MapAccess<'de>,
     {
-        let mut signature = None;
+        let mut seen_signature = false;
         let mut value = None;
 
         while let Some(field) = map.next_key()? {
             match field {
                 Field::Signature => {
-                    let new: Signature = map.next_value()?;
-                    check_signature::<T, _>(&new)?;
-                    if signature.replace(new).is_some() {
+                    if seen_signature {
                         return Err(serde::de::Error::duplicate_field("signature"));
                     }
+                    check_signature::<T, _>(&map.next_value()?)?;
+                    seen_signature = true;
                 }
                 Field::Value => {
-                    if value.replace(map.next_value()?).is_some() {
+                    if value.is_some() {
                         return Err(serde::de::Error::duplicate_field("value"));
                     }
+                    value = Some(map.next_value()?);
                 }
                 Field::Unknown => {
                     map.next_value::<IgnoredAny>()?;
@@ -100,7 +101,7 @@ impl<'de, T: Type + serde::Deserialize<'de>> Visitor<'de> for DeserializeValueVi
             }
         }
 
-        if signature.is_none() {
+        if !seen_signature {
             return Err(serde::de::Error::missing_field("signature"));
         }
         value.ok_or_else(|| serde::de::Error::missing_field("value"))
@@ -171,9 +172,14 @@ mod tests {
             (r#"{"value":42,"signature":"s"}"#, "signature `u`"),
             (r#"{"value":42}"#, "missing field `signature`"),
             (r#"{"signature":"u"}"#, "missing field `value`"),
+            // A field that comes twice is refused before it's read again.
             (
-                r#"{"signature":"u","signature":"u"}"#,
+                r#"{"signature":"u","signature":"s","value":42}"#,
                 "duplicate field `signature`",
+            ),
+            (
+                r#"{"signature":"u","value":42,"value":"a"}"#,
+                "duplicate field `value`",
             ),
         ] {
             let error = from_json::<u32>(json).unwrap_err().to_string();

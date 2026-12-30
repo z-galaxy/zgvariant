@@ -667,12 +667,15 @@ impl<'de> Visitor<'de> for ValueVisitor {
         while let Some(field) = map.next_key()? {
             match field {
                 Field::Signature => {
-                    let new = SharedSignature::new(map.next_value()?);
-                    if signature.replace(new).is_some() {
+                    if signature.is_some() {
                         return Err(Error::duplicate_field("signature"));
                     }
+                    signature = Some(SharedSignature::new(map.next_value()?));
                 }
                 Field::Value => {
+                    if value.is_some() {
+                        return Err(Error::duplicate_field("value"));
+                    }
                     // The signature tells the type of the value, so it has to be known by now.
                     let Some(signature) = &signature else {
                         return Err(Error::custom(
@@ -683,9 +686,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
                         signature: signature.as_ref(),
                         phantom: PhantomData,
                     };
-                    if value.replace(map.next_value_seed(seed)?).is_some() {
-                        return Err(Error::duplicate_field("value"));
-                    }
+                    value = Some(map.next_value_seed(seed)?);
                 }
                 Field::Unknown => {
                     map.next_value::<IgnoredAny>()?;
@@ -1056,12 +1057,13 @@ mod tests {
             ),
             (r#"{"signature":"s"}"#, "missing field `value`"),
             (r#"{"x":"s"}"#, "missing field `signature`"),
+            // A field that comes twice is refused before it's read again.
             (
-                r#"{"signature":"s","signature":"g","value":"s"}"#,
+                r#"{"signature":"s","signature":7,"value":"s"}"#,
                 "duplicate field `signature`",
             ),
             (
-                r#"{"signature":"s","value":"a","value":"b"}"#,
+                r#"{"signature":"s","value":"a","value":7}"#,
                 "duplicate field `value`",
             ),
         ] {
