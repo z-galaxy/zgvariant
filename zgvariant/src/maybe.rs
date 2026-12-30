@@ -1,7 +1,11 @@
 use serde::ser::{Serialize, Serializer};
 use std::fmt::Display;
 
-use crate::{Error, Signature, Type, Variant, value_display_fmt};
+use crate::{
+    Error, Signature, Type, Variant,
+    shared_signature::{SharedSignature, SignatureRef},
+    value_display_fmt,
+};
 
 /// A helper type to wrap `Option<T>` (GVariant's Maybe type) in [`Variant`].
 ///
@@ -14,7 +18,7 @@ use crate::{Error, Signature, Type, Variant, value_display_fmt};
 #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Maybe<'a> {
     value: Box<Option<Variant<'a>>>,
-    signature: Signature,
+    signature: SharedSignature,
 }
 
 impl<'a> Maybe<'a> {
@@ -28,14 +32,14 @@ impl<'a> Maybe<'a> {
         let value_signature = value.value_signature().clone();
         let signature = Signature::maybe(value_signature);
         Self {
-            signature,
+            signature: SharedSignature::new(signature),
             value: Box::new(Some(value)),
         }
     }
 
-    pub(crate) fn just_full_signature(value: Variant<'a>, signature: &Signature) -> Self {
+    pub(crate) fn just_full_signature(value: Variant<'a>, signature: SignatureRef<'_>) -> Self {
         Self {
-            signature: signature.clone(),
+            signature: signature.into(),
             value: Box::new(Some(value)),
         }
     }
@@ -44,14 +48,14 @@ impl<'a> Maybe<'a> {
     pub fn nothing(value_signature: &Signature) -> Self {
         let signature = Signature::maybe(value_signature.clone());
         Self {
-            signature,
+            signature: SharedSignature::new(signature),
             value: Box::new(None),
         }
     }
 
-    pub(crate) fn nothing_full_signature(signature: &Signature) -> Self {
+    pub(crate) fn nothing_full_signature(signature: SignatureRef<'_>) -> Self {
         Self {
-            signature: signature.clone(),
+            signature: signature.into(),
             value: Box::new(None),
         }
     }
@@ -167,9 +171,10 @@ where
     T: Type + Into<Variant<'a>>,
 {
     fn from(value: Option<T>) -> Self {
-        value
-            .map(|v| Self::just(Variant::new(v)))
-            .unwrap_or_else(|| Self::nothing(T::SIGNATURE))
+        Self {
+            value: Box::new(value.map(Variant::new)),
+            signature: SharedSignature::from_static(Option::<T>::SIGNATURE),
+        }
     }
 }
 
@@ -178,10 +183,7 @@ where
     T: Type + Into<Variant<'a>> + Clone,
 {
     fn from(value: &Option<T>) -> Self {
-        value
-            .as_ref()
-            .map(|v| Self::just(Variant::new(v.clone())))
-            .unwrap_or_else(|| Self::nothing(T::SIGNATURE))
+        Self::from(value.clone())
     }
 }
 

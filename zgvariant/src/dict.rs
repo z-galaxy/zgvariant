@@ -6,7 +6,11 @@ use std::{
 
 use serde::ser::{Serialize, SerializeMap, Serializer};
 
-use crate::{Basic, DynamicType, Error, Signature, Type, Variant, value_display_fmt};
+use crate::{
+    Basic, DynamicType, Error, Signature, Type, Variant,
+    shared_signature::{SharedSignature, SignatureRef},
+    value_display_fmt,
+};
 
 /// A helper type to wrap dictionaries in a [`Variant`].
 ///
@@ -17,7 +21,7 @@ use crate::{Basic, DynamicType, Error, Signature, Type, Variant, value_display_f
 #[derive(Debug, Hash, PartialEq, PartialOrd, Eq, Ord)]
 pub struct Dict<'k, 'v> {
     map: BTreeMap<Variant<'k>, Variant<'v>>,
-    signature: Signature,
+    signature: SharedSignature,
 }
 
 impl<'k, 'v> Dict<'k, 'v> {
@@ -27,7 +31,7 @@ impl<'k, 'v> Dict<'k, 'v> {
 
         Self {
             map: BTreeMap::new(),
-            signature,
+            signature: SharedSignature::new(signature),
         }
     }
 
@@ -45,7 +49,7 @@ impl<'k, 'v> Dict<'k, 'v> {
         key: Variant<'kv>,
         value: Variant<'vv>,
     ) -> Result<(), Error> {
-        match &self.signature {
+        match &*self.signature {
             Signature::Dict { key: key_sig, .. }
                 if key.value_signature() != key_sig.signature() =>
             {
@@ -146,12 +150,12 @@ impl<'k, 'v> Dict<'k, 'v> {
     }
 
     /// Create a new empty `Dict`, given the complete signature.
-    pub(crate) fn new_full_signature(signature: &Signature) -> Self {
-        assert!(matches!(signature, Signature::Dict { .. }));
+    pub(crate) fn new_full_signature(signature: SignatureRef<'_>) -> Self {
+        assert!(matches!(*signature, Signature::Dict { .. }));
 
         Self {
             map: BTreeMap::new(),
-            signature: signature.clone(),
+            signature: signature.into(),
         }
     }
 
@@ -284,13 +288,11 @@ macro_rules! to_dict {
                     .into_iter()
                     .map(|(key, value)| (Variant::new(key), Variant::new(value)))
                     .collect();
-                let key_signature = K::SIGNATURE.clone();
-                let value_signature = V::SIGNATURE.clone();
-                let signature = Signature::dict(key_signature, value_signature);
+                let signature = const { &Signature::static_dict(K::SIGNATURE, V::SIGNATURE) };
 
                 Self {
                     map: entries,
-                    signature,
+                    signature: SharedSignature::from_static(signature),
                 }
             }
         }

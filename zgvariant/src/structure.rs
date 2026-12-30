@@ -6,7 +6,9 @@ use serde::{
 use std::fmt::{Display, Write};
 
 use crate::{
-    DynamicDeserialize, DynamicType, OwnedVariant, Signature, Variant, value_display_fmt,
+    DynamicDeserialize, DynamicType, OwnedVariant, Signature, Variant,
+    shared_signature::{SharedSignature, SignatureRef},
+    value_display_fmt,
     variant::SignatureSeed,
 };
 
@@ -86,15 +88,15 @@ impl<'a> StructureBuilder<'a> {
 
         Ok(Structure {
             fields: self.0,
-            signature,
+            signature: SharedSignature::new(signature),
         })
     }
 
     /// Same as `build` except Signature is provided.
-    pub(crate) fn build_with_signature<'s: 'a>(self, signature: &Signature) -> Structure<'a> {
+    pub(crate) fn build_with_signature(self, signature: SignatureRef<'_>) -> Structure<'a> {
         Structure {
             fields: self.0,
-            signature: signature.clone(),
+            signature: signature.into(),
         }
     }
 }
@@ -105,7 +107,7 @@ impl<'a> StructureBuilder<'a> {
 /// has a `'static` lifetime. This will be removed in the next major release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructureSeed<'a> {
-    signature: Signature,
+    signature: SharedSignature,
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
@@ -116,7 +118,7 @@ impl StructureSeed<'static> {
     #[must_use]
     pub fn new_unchecked(signature: &Signature) -> Self {
         StructureSeed {
-            signature: signature.clone(),
+            signature: signature.into(),
             phantom: std::marker::PhantomData,
         }
     }
@@ -131,7 +133,7 @@ impl TryFrom<Signature> for StructureSeed<'static> {
         }
 
         Ok(StructureSeed {
-            signature,
+            signature: SharedSignature::new(signature),
             phantom: std::marker::PhantomData,
         })
     }
@@ -151,7 +153,7 @@ impl<'de> DeserializeSeed<'de> for StructureSeed<'_> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StructureVisitor {
-    signature: Signature,
+    signature: SharedSignature,
 }
 
 impl<'de> Visitor<'de> for StructureVisitor {
@@ -166,7 +168,7 @@ impl<'de> Visitor<'de> for StructureVisitor {
         V: SeqAccess<'de>,
     {
         SignatureSeed {
-            signature: &self.signature,
+            signature: self.signature.as_ref(),
         }
         .visit_struct(visitor)
     }
@@ -180,7 +182,7 @@ impl<'de> Visitor<'de> for StructureVisitor {
 #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Structure<'a> {
     fields: Vec<Variant<'a>>,
-    signature: Signature,
+    signature: SharedSignature,
 }
 
 impl<'a> Structure<'a> {
@@ -206,7 +208,7 @@ impl<'a> Structure<'a> {
                 .iter()
                 .map(|v| v.try_to_owned().map(Into::into))
                 .collect::<crate::Result<_>>()?,
-            signature: self.signature.to_owned(),
+            signature: self.signature.clone(),
         })
     }
 
@@ -273,13 +275,13 @@ pub(crate) fn structure_display_fmt(
 
 impl DynamicType for Structure<'_> {
     fn signature(&self) -> Signature {
-        self.signature.clone()
+        Signature::clone(&self.signature)
     }
 }
 
 impl DynamicType for StructureSeed<'_> {
     fn signature(&self) -> Signature {
-        self.signature.clone()
+        Signature::clone(&self.signature)
     }
 }
 
@@ -293,7 +295,7 @@ impl<'a> DynamicDeserialize<'a> for Structure<'a> {
         };
 
         Ok(StructureSeed {
-            signature,
+            signature: SharedSignature::new(signature),
             phantom: std::marker::PhantomData,
         })
     }
@@ -415,7 +417,7 @@ pub struct OwnedStructure(pub Structure<'static>);
 
 /// Use this to deserialize an [`OwnedStructure`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnedStructureSeed(Signature);
+pub struct OwnedStructureSeed(SharedSignature);
 
 impl DynamicType for OwnedStructure {
     fn signature(&self) -> Signature {
@@ -425,7 +427,7 @@ impl DynamicType for OwnedStructure {
 
 impl DynamicType for OwnedStructureSeed {
     fn signature(&self) -> Signature {
-        self.0.clone()
+        Signature::clone(&self.0)
     }
 }
 
