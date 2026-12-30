@@ -712,7 +712,13 @@ where
 
                 (signature, false)
             }
-            _ => unreachable!("Incorrect signature for struct or variant"),
+            // `y` is the signature of a struct without fields.
+            _ => {
+                return Err(Error::SignatureMismatch(
+                    signature.clone(),
+                    "a struct with fields".to_string(),
+                ));
+            }
         };
         let bytes_written = self.ser.0.bytes_written;
         let mut ser = Serializer(SerializerCommon::<W> {
@@ -822,7 +828,7 @@ macro_rules! serialize_struct_anon_fields {
                 match self {
                     StructSeqSerializer::Struct(ser) => ser.$method(value),
                     StructSeqSerializer::Seq(ser) => ser.serialize_element(value),
-                    StructSeqSerializer::Map(_) => unreachable!(),
+                    StructSeqSerializer::Map(ser) => Err(ser.tuple_error()),
                 }
             }
 
@@ -830,7 +836,7 @@ macro_rules! serialize_struct_anon_fields {
                 match self {
                     StructSeqSerializer::Struct(ser) => ser.end_struct(),
                     StructSeqSerializer::Seq(ser) => ser.end_seq(),
-                    StructSeqSerializer::Map(_) => unreachable!(),
+                    StructSeqSerializer::Map(ser) => Err(ser.tuple_error()),
                 }
             }
         }
@@ -847,6 +853,17 @@ pub struct MapSerializer<'ser, 'b, W> {
     value_signature: &'ser Signature,
     // start of last dict-entry key written
     key_start: Option<usize>,
+}
+
+impl<W> MapSerializer<'_, '_, W> {
+    /// The error of a tuple with the signature of a dictionary. A tuple has no names to use as
+    /// keys.
+    fn tuple_error(&self) -> Error {
+        Error::SignatureMismatch(
+            self.seq.array_signature.clone(),
+            "a signature for unnamed fields, such as that of a struct or an array".to_string(),
+        )
+    }
 }
 
 impl<'ser, 'b, W> SerializeMap for MapSerializer<'ser, 'b, W>
