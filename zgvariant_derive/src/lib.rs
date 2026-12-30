@@ -619,6 +619,10 @@ pub fn owned_variant_macro_derive(input: TokenStream) -> TokenStream {
 /// // Structures
 /// let sig = signature!("(isx)");
 /// assert_eq!(sig.to_string(), "(isx)");
+///
+/// // The unit type, a structure without fields
+/// let sig = signature!("()");
+/// assert_eq!(sig.to_string(), "()");
 /// ```
 ///
 /// ## Const signatures
