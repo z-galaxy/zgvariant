@@ -301,8 +301,15 @@ where
         // `Signature::Fd` only exists on Unix (it's the D-Bus file-descriptor-index type, which
         // this crate doesn't support); route it to an error instead of silently mis-encoding it.
         #[cfg(unix)]
-        if matches!(self.0.signature, Signature::Fd) {
-            return Err(Error::UnsupportedType(self.0.signature.clone()));
+        {
+            let signature = match self.0.signature {
+                // An FD is no structure, but a signature written by hand can have one around it.
+                Signature::Structure(fields) => fields.get(0),
+                signature => Some(signature),
+            };
+            if matches!(signature, Some(Signature::Fd)) {
+                return Err(Error::UnsupportedType(self.0.signature.clone()));
+            }
         }
 
         self.0.prep_serialize_basic::<i32>()?;
@@ -389,11 +396,13 @@ where
         variant_index: u32,
         variant: &'static str,
     ) -> Result<()> {
-        if matches!(self.0.signature, Signature::Str) {
-            variant.serialize(self)
-        } else {
-            variant_index.serialize(self)
+        match self.0.signature {
+            Signature::Str => return variant.serialize(self),
+            Signature::Structure(fields) => self.prep_unit_variant(fields.get(0))?,
+            _ => (),
         }
+
+        variant_index.serialize(self)
     }
 
     fn serialize_newtype_struct<T>(self, _name: &'static str, value: &T) -> Result<()>
@@ -415,8 +424,10 @@ where
     where
         T: ?Sized + Serialize,
     {
-        StructSerializer::enum_variant(self, variant_index)
-            .and_then(|mut ser| ser.serialize_element(value))
+        let mut ser = StructSerializer::enum_variant(self, variant_index)?;
+        ser.serialize_element(value)?;
+
+        ser.end_struct()
     }
 
     fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq> {
@@ -477,7 +488,7 @@ where
         _variant: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeTupleVariant> {
-        StructSerializer::enum_variant(self, variant_index).map(StructSeqSerializer::Struct)
+        StructSerializer::enum_variant_fields(self, variant_index).map(StructSeqSerializer::Struct)
     }
 
     fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap> {
@@ -529,11 +540,37 @@ where
         _variant: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeStructVariant> {
-        StructSerializer::enum_variant(self, variant_index).map(StructSeqSerializer::Struct)
+        StructSerializer::enum_variant_fields(self, variant_index).map(StructSeqSerializer::Struct)
     }
 
     fn is_human_readable(&self) -> bool {
         false
+    }
+}
+
+impl<W> Serializer<'_, W>
+where
+    W: Write + Seek,
+{
+    /// Prepare to serialize a unit variant whose signature is a structure.
+    ///
+    /// This is the signature of the variants of the enum that hold data. A unit variant is only its
+    /// index, but it has the alignment of the structure.
+    // Few enums have such a signature. Inlined, this function would slow down the other enums.
+    #[cold]
+    fn prep_unit_variant(&mut self, first_field: Option<&Signature>) -> Result<()> {
+        // The index must not take the place of a string.
+        if matches!(first_field, Some(Signature::Str)) {
+            return Err(Error::SignatureMismatch(
+                self.0.signature.clone(),
+                "`s` or `u`".to_string(),
+            ));
+        }
+        // The deserializer counts the structure before it reads the index, so count it here too.
+        self.0.container_depths.inc_structure()?;
+        self.0.add_padding(self.0.signature.alignment_gvariant())?;
+
+        Ok(())
     }
 }
 
@@ -598,11 +635,13 @@ where
 #[doc(hidden)]
 pub struct StructSerializer<'ser, 'b, W> {
     ser: &'b mut Serializer<'ser, W>,
+    // The signature of the structure or variant whose fields we serialize.
+    signature: &'ser Signature,
+    // The container depths of these fields.
+    container_depths: ContainerDepths,
     start: usize,
     // All offsets
     offsets: Option<FramingOffsets>,
-    // The original container depths. We restore to that at the end.
-    container_depths: ContainerDepths,
     // Index of the next field to serialize.
     field_idx: usize,
 }
@@ -618,14 +657,13 @@ where
             _ => None,
         };
         let start = ser.0.bytes_written;
-        let container_depths = ser.0.container_depths;
-        ser.0.container_depths = ser.0.container_depths.inc_variant()?;
 
         Ok(Self {
+            signature: ser.0.signature,
+            container_depths: ser.0.container_depths.inc_variant()?,
             ser,
             offsets,
             start,
-            container_depths,
             field_idx: 0,
         })
     }
@@ -639,14 +677,13 @@ where
             _ => None,
         };
         let start = ser.0.bytes_written;
-        let container_depths = ser.0.container_depths;
-        ser.0.container_depths = ser.0.container_depths.inc_structure()?;
 
         Ok(Self {
+            signature: ser.0.signature,
+            container_depths: ser.0.container_depths.inc_structure()?,
             ser,
             offsets,
             start,
-            container_depths,
             field_idx: 0,
         })
     }
@@ -656,40 +693,52 @@ where
         serde::Serializer::serialize_u8(&mut *ser, 0)?;
 
         let start = ser.0.bytes_written;
-        let container_depths = ser.0.container_depths;
         Ok(Self {
+            signature: ser.0.signature,
+            container_depths: ser.0.container_depths,
             ser,
             offsets: None,
             start,
-            container_depths,
             field_idx: 0,
         })
     }
 
+    /// A serializer of the fields of a tuple or struct variant of an enum.
+    ///
+    /// The data of such a variant is a structure of these fields. If its signature has no such
+    /// structure, the fields come right after the index.
+    fn enum_variant_fields(ser: &'b mut Serializer<'ser, W>, variant_index: u32) -> Result<Self> {
+        let mut struct_ser = Self::enum_variant(ser, variant_index)?;
+
+        if let Signature::Structure(fields) = struct_ser.signature
+            && let Some(data @ Signature::Structure(_)) = fields.get(1)
+        {
+            // The index has a fixed size and the data comes last, so neither has a framing offset.
+            // The offsets are all those of the fields, counted from the start of the data.
+            struct_ser.ser.0.add_padding(data.alignment_gvariant())?;
+            struct_ser.signature = data;
+            struct_ser.container_depths = struct_ser.container_depths.inc_structure()?;
+            struct_ser.start = struct_ser.ser.0.bytes_written;
+            struct_ser.field_idx = 0;
+        }
+
+        Ok(struct_ser)
+    }
+
+    /// A serializer of a variant of an enum that holds data.
+    ///
+    /// Such a variant is a structure of two fields: its index and its data. This function
+    /// serializes the index, so the data is the next field.
     fn enum_variant(ser: &'b mut Serializer<'ser, W>, variant_index: u32) -> Result<Self> {
-        // Encode enum variants as a struct with first field as variant index
-        let Signature::Structure(fields) = &ser.0.signature else {
+        let Signature::Structure(_) = ser.0.signature else {
             return Err(Error::SignatureMismatch(
                 ser.0.signature.clone(),
                 "a struct".to_string(),
             ));
         };
-        let struct_field = fields
-            .get(1)
-            .filter(|&f| matches!(f, Signature::Structure(_)));
 
-        let alignment = ser.0.signature.alignment_gvariant();
-        ser.0.add_padding(alignment)?;
         let mut struct_ser = Self::structure(ser)?;
         struct_ser.serialize_struct_element(&variant_index)?;
-
-        if let Some(field) = struct_field {
-            // Add struct padding for inner struct and pretend we're the inner struct.
-            let alignment = field.alignment_gvariant();
-            struct_ser.ser.0.add_padding(alignment)?;
-            struct_ser.field_idx = 0;
-            struct_ser.ser.0.signature = field;
-        }
 
         Ok(struct_ser)
     }
@@ -698,7 +747,7 @@ where
     where
         T: ?Sized + Serialize,
     {
-        let signature = self.ser.0.signature;
+        let signature = self.signature;
         let (field_signature, is_variant_value) = match signature {
             Signature::Variant => {
                 match &self.ser.0.value_sign {
@@ -732,7 +781,7 @@ where
             writer: self.ser.0.writer,
             bytes_written,
             value_sign: None,
-            container_depths: self.ser.0.container_depths,
+            container_depths: self.container_depths,
         });
 
         value.serialize(&mut ser)?;
@@ -764,18 +813,23 @@ where
     }
 
     fn end_struct(self) -> Result<()> {
-        // Restore the original container depths.
-        self.ser.0.container_depths = self.container_depths;
-
         let mut offsets = match self.offsets {
             Some(offsets) => offsets,
             None => return Ok(()),
         };
 
-        if self.ser.0.signature.is_fixed_sized() {
+        // A structure without fields is a zero byte.
+        if matches!(self.signature, Signature::Structure(fields) if fields.is_empty()) {
+            ().serialize(&mut *self.ser)?;
+        }
+
+        // This is the signature of the whole value. For an enum variant, `self.signature` can be
+        // that of its data. The alignment of the whole is a multiple of that of the data, so its
+        // padding is enough for both.
+        let signature = self.ser.0.signature;
+        if signature.is_fixed_sized() {
             debug_assert!(offsets.is_empty());
-            let alignment = self.ser.0.signature.alignment_gvariant();
-            self.ser.0.add_padding(alignment)?;
+            self.ser.0.add_padding(signature.alignment_gvariant())?;
         }
 
         let struct_len = self.ser.0.bytes_written - self.start;

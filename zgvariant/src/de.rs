@@ -445,7 +445,7 @@ impl<'de, 'd, 'sig> de::Deserializer<'de> for &'d mut Deserializer<'de, 'sig> {
     where
         V: Visitor<'de>,
     {
-        visitor.visit_unit()
+        self.deserialize_unit(visitor)
     }
 
     fn deserialize_newtype_struct<V>(self, _name: &'static str, visitor: V) -> Result<V::Value>
@@ -513,13 +513,32 @@ impl<'de, 'd, 'sig> de::Deserializer<'de> for &'d mut Deserializer<'de, 'sig> {
     where
         V: Visitor<'de>,
     {
-        let alignment = self.0.signature.alignment_gvariant();
+        let signature = self.0.signature;
+        // If no variant holds data, the enum is a number or a string. These have no padding at
+        // their end.
+        if !matches!(signature, Signature::Structure(_)) {
+            return visitor.visit_enum(crate::de::Enum { de: self, name });
+        }
+
+        let alignment = signature.alignment_gvariant();
         self.0.parse_padding(alignment)?;
+        let start = self.0.pos;
+        // A variant that holds data is a structure of its index and its data.
+        let container_depths = self.0.container_depths;
+        self.0.container_depths = container_depths.inc_structure()?;
 
         let v = visitor.visit_enum(crate::de::Enum {
             de: &mut *self,
             name,
         })?;
+        self.0.container_depths = container_depths;
+
+        // A structure of a fixed size has padding at its end. A unit variant isn't a structure,
+        // even if the signature is that of one: only its index is encoded.
+        let has_data = self.0.pos > start + size_of::<u32>();
+        if has_data && signature.is_fixed_sized() {
+            self.0.parse_padding(alignment)?;
+        }
 
         Ok(v)
     }
@@ -850,6 +869,10 @@ impl<'d, 'de, 'sig> StructureDeserializer<'d, 'de, 'sig> {
         let start = de.0.pos;
         let end = de.0.bytes.len();
         let offset_size = FramingOffsetSize::for_encoded_container(end - start);
+        // A structure without fields is a zero byte.
+        if num_fields == 0 {
+            let _: () = serde::Deserialize::deserialize(&mut *de)?;
+        }
 
         Ok(Self {
             de,

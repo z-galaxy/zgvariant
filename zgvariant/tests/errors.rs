@@ -11,6 +11,9 @@ fn fd_signature_is_rejected() {
     let sig = Signature::Fd;
     let err = to_bytes_for_signature(ctxt, &sig, &0i32).unwrap_err();
     assert!(matches!(err, Error::UnsupportedType(_)));
+    // An FD is no structure, but a signature written by hand can have one around it.
+    let err = to_bytes_for_signature(ctxt, "(h)", &0i32).unwrap_err();
+    assert!(matches!(err, Error::UnsupportedType(_)));
 
     let data = to_bytes_for_signature(ctxt, "u", &0u32).unwrap();
     let err = data.deserialize_for_signature::<_, i32>(&sig).unwrap_err();
