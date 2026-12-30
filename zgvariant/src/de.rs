@@ -5,7 +5,7 @@ use std::str;
 use crate::{
     Basic, Error, ObjectPath, Result, Signature, container_depths::ContainerDepths,
     framing_offset_size::FramingOffsetSize, framing_offsets::FramingOffsets, serialized::Context,
-    utils::*,
+    signature::variant_signature, utils::*,
 };
 
 /// Our deserialization implementation.
@@ -951,6 +951,7 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for StructureDeserializer<'d, 'de, 'sig> {
 struct ValueDeserializer<'d, 'de, 'sig> {
     de: &'d mut Deserializer<'de, 'sig>,
     stage: ValueParseStage,
+    signature: Signature,
     sig_start: usize,
     sig_end: usize,
     value_start: usize,
@@ -989,10 +990,12 @@ impl<'d, 'de, 'sig> ValueDeserializer<'d, 'de, 'sig> {
             }
             Some(separator_pos) => (separator_pos + 1, de.0.bytes.len(), de.0.pos, separator_pos),
         };
+        let signature = variant_signature(subslice(de.0.bytes, sig_start..sig_end)?)?;
 
         Ok(ValueDeserializer {
             de,
             stage: ValueParseStage::Signature,
+            signature,
             sig_start,
             sig_end,
             value_start,
@@ -1026,16 +1029,13 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for ValueDeserializer<'d, 'de, 'sig> {
             ValueParseStage::Value => {
                 self.stage = ValueParseStage::Done;
 
-                let slice = subslice(self.de.0.bytes, self.sig_start..self.sig_end)?;
-                let signature = Signature::from_bytes(slice)?;
-
                 let ctxt = Context::new(
                     self.de.0.ctxt.endian(),
                     self.de.0.ctxt.position() + self.value_start,
                 );
                 let mut de = Deserializer(DeserializerCommon {
                     ctxt,
-                    signature: &signature,
+                    signature: &self.signature,
                     bytes: subslice(self.de.0.bytes, self.value_start..self.value_end)?,
                     pos: 0,
                     container_depths: self.de.0.container_depths.inc_variant()?,

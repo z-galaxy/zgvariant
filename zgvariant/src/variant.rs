@@ -20,7 +20,8 @@ use serde::{
 use crate::{
     Array, Dict, DynamicType, Maybe, ObjectPath, OwnedVariant, Signature, Str, Structure,
     StructureBuilder, Type, array_display_fmt, dict_display_fmt, maybe_display_fmt,
-    structure_display_fmt, utils::*,
+    shared_signature::{SharedSignature, SignatureRef},
+    structure_display_fmt,
 };
 
 /// A generic container, in the form of an enum that holds exactly one value of any of the other
@@ -69,6 +70,32 @@ use crate::{
 ///     (i16::MAX, Str::from("hello"), true),
 /// );
 /// ```
+///
+/// # Limits
+///
+/// In the GVariant format, the signature of the value can have 255 bytes at most, as in D-Bus. If
+/// it's longer, encoding or decoding a `Variant` fails. For example, a structure in a `Variant` can
+/// have 253 fields at most. The GVariant specification has no such limit, but 1 MB of data with a
+/// long signature could take minutes to decode.
+///
+/// [`as_variant`] has the same limit. Other formats, such as JSON, have none, nor does a value that
+/// isn't in a variant.
+///
+/// [`as_variant`]: mod@crate::as_variant
+///
+/// # Memory
+///
+/// A `Variant` takes 48 bytes on 64-bit targets and 24 on 32-bit ones, whatever the type of its
+/// value. It holds each value in a container as a `Variant` of its own. So a large array of small
+/// values takes many times as much memory as its encoding: one of bytes (`ay`) takes at least 48
+/// times as much on 64-bit targets. If you know the type of a value, deserialize it as that type
+/// instead, such as an `ay` as a `Vec<u8>`.
+///
+/// Each container in a value takes a `Variant` too. So on 64-bit targets, a byte inside 32
+/// structures takes more than 1500 bytes. If your data comes from an untrusted source, limit its
+/// size before you deserialize it as a `Variant` or an [`OwnedVariant`].
+///
+/// [`OwnedVariant`]: struct@OwnedVariant
 #[derive(Debug, PartialEq, PartialOrd)]
 pub enum Variant<'a> {
     // Simple types
@@ -191,7 +218,7 @@ impl<'a> Variant<'a> {
         T: Into<Self> + DynamicType,
     {
         // With specialization, we wouldn't have this
-        if value.signature() == VARIANT_SIGNATURE_STR {
+        if value.signature() == Signature::Variant {
             Self::Variant(Box::new(value.into()))
         } else {
             value.into()
@@ -619,8 +646,9 @@ impl<'de> Visitor<'de> for ValueVisitor {
         let signature = visitor.next_element::<Signature>()?.ok_or_else(|| {
             Error::invalid_value(Unexpected::Other("nothing"), &"a Variant signature")
         })?;
+        let signature = SharedSignature::new(signature);
         let seed = ValueSeed::<Variant<'_>> {
-            signature: &signature,
+            signature: signature.as_ref(),
             phantom: PhantomData,
         };
 
@@ -633,17 +661,21 @@ impl<'de> Visitor<'de> for ValueVisitor {
     where
         V: MapAccess<'de>,
     {
-        let mut signature: Option<Signature> = None;
+        let mut signature: Option<SharedSignature> = None;
         let mut value = None;
 
         while let Some(field) = map.next_key()? {
             match field {
                 Field::Signature => {
-                    if signature.replace(map.next_value()?).is_some() {
+                    if signature.is_some() {
                         return Err(Error::duplicate_field("signature"));
                     }
+                    signature = Some(SharedSignature::new(map.next_value()?));
                 }
                 Field::Value => {
+                    if value.is_some() {
+                        return Err(Error::duplicate_field("value"));
+                    }
                     // The signature tells the type of the value, so it has to be known by now.
                     let Some(signature) = &signature else {
                         return Err(Error::custom(
@@ -651,12 +683,10 @@ impl<'de> Visitor<'de> for ValueVisitor {
                         ));
                     };
                     let seed = ValueSeed::<Variant<'_>> {
-                        signature,
+                        signature: signature.as_ref(),
                         phantom: PhantomData,
                     };
-                    if value.replace(map.next_value_seed(seed)?).is_some() {
-                        return Err(Error::duplicate_field("value"));
-                    }
+                    value = Some(map.next_value_seed(seed)?);
                 }
                 Field::Unknown => {
                     map.next_value::<IgnoredAny>()?;
@@ -672,17 +702,59 @@ impl<'de> Visitor<'de> for ValueVisitor {
 }
 
 /// The fields of a variant, in the formats that name them.
-#[derive(serde::Deserialize)]
-#[serde(field_identifier, rename_all = "lowercase")]
 pub(crate) enum Field {
     Signature,
     Value,
-    #[serde(other)]
     Unknown,
 }
 
+impl<'de> Deserialize<'de> for Field {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        // Not `deserialize_identifier`, which fails on the keys of a map in RON.
+        deserializer.deserialize_any(FieldVisitor)
+    }
+}
+
+struct FieldVisitor;
+
+impl Visitor<'_> for FieldVisitor {
+    type Value = Field;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a field of a Variant")
+    }
+
+    fn visit_str<E>(self, name: &str) -> Result<Field, E>
+    where
+        E: Error,
+    {
+        self.visit_bytes(name.as_bytes())
+    }
+
+    // The names are bytes in Bencode.
+    fn visit_bytes<E>(self, name: &[u8]) -> Result<Field, E> {
+        Ok(match name {
+            b"signature" => Field::Signature,
+            b"value" => Field::Value,
+            _ => Field::Unknown,
+        })
+    }
+
+    // Packed CBOR has the index of each field instead of its name.
+    fn visit_u64<E>(self, index: u64) -> Result<Field, E> {
+        Ok(match index {
+            0 => Field::Signature,
+            1 => Field::Value,
+            _ => Field::Unknown,
+        })
+    }
+}
+
 pub(crate) struct SignatureSeed<'sig> {
-    pub signature: &'sig Signature,
+    pub signature: SignatureRef<'sig>,
 }
 
 impl SignatureSeed<'_> {
@@ -690,14 +762,11 @@ impl SignatureSeed<'_> {
     where
         V: SeqAccess<'de>,
     {
-        let element_signature = match self.signature {
-            Signature::Array(child) => child.signature(),
-            _ => {
-                return Err(Error::invalid_type(
-                    Unexpected::Str(&self.signature.to_string()),
-                    &"an array signature",
-                ));
-            }
+        let Some(element_signature) = self.signature.element() else {
+            return Err(Error::invalid_type(
+                Unexpected::Str(&self.signature.to_string()),
+                &"an array signature",
+            ));
         };
         let mut array = Array::new_full_signature(self.signature);
 
@@ -715,25 +784,22 @@ impl SignatureSeed<'_> {
     where
         V: SeqAccess<'de>,
     {
-        let fields_signatures = match self.signature {
-            Signature::Structure(fields) => fields.iter(),
-            _ => {
-                return Err(Error::invalid_type(
-                    Unexpected::Str(&self.signature.to_string()),
-                    &"a structure signature",
-                ));
-            }
+        let Signature::Structure(fields) = &*self.signature else {
+            return Err(Error::invalid_type(
+                Unexpected::Str(&self.signature.to_string()),
+                &"a structure signature",
+            ));
         };
 
-        let mut builder = StructureBuilder::new();
-        for (i, field_signature) in fields_signatures.enumerate() {
+        let mut builder = StructureBuilder::with_capacity(fields.len());
+        for (i, field_signature) in (0..).map_while(|i| self.signature.field(i)).enumerate() {
             let field = visitor
                 .next_element_seed(ValueSeed::<Variant<'_>> {
                     signature: field_signature,
                     phantom: PhantomData,
                 })?
                 .ok_or_else(|| {
-                    let expected = format!("a value of signature `{}`", self.signature);
+                    let expected = format!("a value of signature `{}`", *self.signature);
                     Error::invalid_length(i, &expected.as_str())
                 })?;
             builder = builder.append_field(field);
@@ -751,7 +817,7 @@ impl<'sig, T> From<ValueSeed<'sig, T>> for SignatureSeed<'sig> {
 }
 
 struct ValueSeed<'sig, T> {
-    signature: &'sig Signature,
+    signature: SignatureRef<'sig>,
     phantom: PhantomData<T>,
 }
 
@@ -807,14 +873,14 @@ where
     type Value = Variant<'de>;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "a value of signature `{}`", self.signature)
+        write!(formatter, "a value of signature `{}`", *self.signature)
     }
 
     fn visit_seq<V>(self, visitor: V) -> Result<Variant<'de>, V::Error>
     where
         V: SeqAccess<'de>,
     {
-        match &self.signature {
+        match *self.signature {
             // For some reason rustc doesn't like us using ARRAY_SIGNATURE_CHAR const
             Signature::Array(_) => self.visit_array(visitor),
             Signature::Structure(_) => self.visit_struct(visitor),
@@ -827,21 +893,22 @@ where
     where
         V: MapAccess<'de>,
     {
-        let (key_signature, value_signature) = match &self.signature {
-            Signature::Dict { key, value } => (key.signature().clone(), value.signature().clone()),
-            Signature::Variant => return self.visit_variant_as_map(visitor),
-            _ => return Err(Error::invalid_type(Unexpected::Map, &self)),
+        if *self.signature == Signature::Variant {
+            return self.visit_variant_as_map(visitor);
+        }
+        let Some((key_signature, value_signature)) = self.signature.entry() else {
+            return Err(Error::invalid_type(Unexpected::Map, &self));
         };
 
         let mut dict = Dict::new_full_signature(self.signature);
 
         while let Some((key, value)) = visitor.next_entry_seed(
             ValueSeed::<Variant<'_>> {
-                signature: &key_signature,
+                signature: key_signature,
                 phantom: PhantomData,
             },
             ValueSeed::<Variant<'_>> {
-                signature: &value_signature,
+                signature: value_signature,
                 phantom: PhantomData,
             },
         )? {
@@ -855,11 +922,11 @@ where
     where
         D: Deserializer<'de>,
     {
-        let Signature::Maybe(child) = self.signature else {
+        let Some(value_signature) = self.signature.optional() else {
             return Err(Error::invalid_type(Unexpected::Option, &self));
         };
         let seed = ValueSeed::<T> {
-            signature: child,
+            signature: value_signature,
             phantom: PhantomData,
         };
 
@@ -871,7 +938,7 @@ where
     where
         E: Error,
     {
-        let Signature::Maybe(_) = self.signature else {
+        let Signature::Maybe(_) = *self.signature else {
             return Err(Error::invalid_type(Unexpected::Option, &self));
         };
         let value = Maybe::nothing_full_signature(self.signature);
@@ -903,7 +970,7 @@ where
         // need the corresponding typed deserializer. Serde's implementations of the numeric types
         // also convert a number that a format hands out as another type, such as JSON's `u64`s,
         // checking its range.
-        match self.signature {
+        match *self.signature {
             Signature::U8 => u8::deserialize(deserializer).map(Variant::U8),
             Signature::Bool => bool::deserialize(deserializer).map(Variant::Bool),
             Signature::I16 => i16::deserialize(deserializer).map(Variant::I16),
@@ -944,6 +1011,8 @@ impl Clone for Variant<'_> {
 mod tests {
     use std::collections::HashMap;
 
+    use serde::de::value::{self, MapDeserializer};
+
     use super::*;
     use crate::{LE, serialized::Context, to_bytes};
 
@@ -957,6 +1026,30 @@ mod tests {
             assert_eq!(value, Variant::from(Signature::Str), "{json}");
         }
 
+        // RON has them as identifiers in a structure, but as strings in a map.
+        for ron in [
+            r#"(signature:"g",value:"s")"#,
+            r#"{"signature":"g","value":"s"}"#,
+        ] {
+            let value: Variant<'_> = ron::from_str(ron).unwrap();
+            assert_eq!(value, Variant::from(Signature::Str), "{ron}");
+        }
+
+        // Packed CBOR has their indices.
+        let packed = MapDeserializer::<_, value::Error>::new([(0_u8, "g"), (1, "s")].into_iter());
+        assert_eq!(
+            Variant::deserialize(packed).unwrap(),
+            Variant::from(Signature::Str)
+        );
+
+        // The names are bytes in Bencode.
+        let bytes = [(&b"signature"[..], "g"), (b"value", "s")].into_iter();
+        let bencode = MapDeserializer::<_, value::Error>::new(bytes);
+        assert_eq!(
+            Variant::deserialize(bencode).unwrap(),
+            Variant::from(Signature::Str)
+        );
+
         for (json, error) in [
             (
                 r#"{"value":"g","signature":"s"}"#,
@@ -964,12 +1057,13 @@ mod tests {
             ),
             (r#"{"signature":"s"}"#, "missing field `value`"),
             (r#"{"x":"s"}"#, "missing field `signature`"),
+            // A field that comes twice is refused before it's read again.
             (
-                r#"{"signature":"s","signature":"g","value":"s"}"#,
+                r#"{"signature":"s","signature":7,"value":"s"}"#,
                 "duplicate field `signature`",
             ),
             (
-                r#"{"signature":"s","value":"a","value":"b"}"#,
+                r#"{"signature":"s","value":"a","value":7}"#,
                 "duplicate field `value`",
             ),
         ] {
@@ -1119,6 +1213,74 @@ mod tests {
             let actual = serde_json::from_str::<Variant<'_>>(json).unwrap_err();
             assert!(actual.to_string().starts_with(&error), "{actual}");
         }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_variant_takes_48_bytes() {
+        assert_eq!(std::mem::size_of::<Variant<'static>>(), 48);
+    }
+
+    #[test]
+    fn the_containers_of_a_value_share_its_signature() {
+        /// Checks that the signature of each container in `value` is its part of `signature`.
+        fn check(value: &Variant<'_>, signature: &Signature) {
+            match (value, signature) {
+                (Variant::Array(array), Signature::Array(element_signature)) => {
+                    for element in array.iter() {
+                        check(element, element_signature);
+                    }
+                }
+                (
+                    Variant::Dict(dict),
+                    Signature::Dict {
+                        key: key_signature,
+                        value: value_signature,
+                    },
+                ) => {
+                    for (key, value) in dict.iter() {
+                        check(key, key_signature);
+                        check(value, value_signature);
+                    }
+                }
+                (Variant::Structure(structure), Signature::Structure(signatures)) => {
+                    for (field, signature) in structure.fields().iter().zip(signatures.iter()) {
+                        check(field, signature);
+                    }
+                }
+                (Variant::Maybe(maybe), Signature::Maybe(value_signature)) => {
+                    if let Some(value) = maybe.inner() {
+                        check(value, value_signature);
+                    }
+                }
+                _ => return,
+            }
+            assert!(std::ptr::eq(value.value_signature(), signature));
+        }
+
+        let value = Variant::from(vec![(
+            HashMap::from([("key", vec![(1_u8, 2_u8), (3, 4)])]),
+            (vec![Vec::<u32>::new()], Variant::from(vec!["a"])),
+            (Some(vec![Some(5_u64), None]), None::<Vec<u8>>),
+        )]);
+        let encoded = to_bytes(Context::new(LE, 0), &value).unwrap();
+        let (decoded, _) = encoded.deserialize::<Variant<'_>>().unwrap();
+        let (owned, _) = encoded.deserialize::<OwnedVariant>().unwrap();
+        let cloned = owned.try_clone().unwrap();
+
+        for decoded in [decoded, owned.into(), cloned.into(), from_json(&value)] {
+            assert_eq!(decoded, value);
+            check(&decoded, decoded.value_signature());
+        }
+    }
+
+    #[test]
+    fn a_deserialized_structure_takes_no_memory_for_more_fields_than_it_has() {
+        let encoded = to_bytes(Context::new(LE, 0), &Variant::from((1_u8, "a"))).unwrap();
+        let (decoded, _) = encoded.deserialize::<Variant<'_>>().unwrap();
+
+        let fields = Structure::try_from(decoded).unwrap().into_fields();
+        assert_eq!(fields.capacity(), 2);
     }
 
     #[test]

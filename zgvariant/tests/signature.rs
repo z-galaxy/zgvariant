@@ -1,4 +1,8 @@
-use zgvariant::{LE, Signature, Variant, signature};
+use zgvariant::{
+    Error, LE, Signature, StructureBuilder, Type, Variant, as_variant,
+    serialized::{Context, Data},
+    signature, to_bytes,
+};
 
 #[macro_use]
 mod common {
@@ -18,4 +22,76 @@ fn signature() {
     let encoded = value_test!(LE, v, 8);
     let v = encoded.deserialize::<Variant<'_>>().unwrap().0;
     assert_eq!(v, Variant::Signature(signature!("yys")));
+}
+
+/// The signature of the value in a variant can have 255 bytes, those of the parentheses of a
+/// structure included.
+#[test]
+fn longest_signature_in_a_variant() {
+    let ctxt = Context::new(LE, 0);
+    let structure = |num_fields| {
+        let builder = StructureBuilder::new();
+        let builder = (0..num_fields).fold(builder, |builder, _| builder.add_field(7_u8));
+
+        Variant::from(builder.build().unwrap())
+    };
+    let encoding = |num_fields| {
+        let mut bytes = vec![7; num_fields];
+        bytes.extend(format!("\0({})", "y".repeat(num_fields)).as_bytes());
+
+        Data::new(bytes, ctxt)
+    };
+
+    let encoded = to_bytes(ctxt, &structure(253)).unwrap();
+    assert_eq!(encoded.bytes(), encoding(253).bytes());
+    let decoded: Variant<'_> = encoded.deserialize().unwrap().0;
+    assert_eq!(decoded, structure(253));
+
+    #[derive(serde::Serialize)]
+    struct Wide;
+    impl Type for Wide {
+        const SIGNATURE: &'static Signature = &Signature::static_structure(&[&Signature::U8; 254]);
+    }
+
+    for error in [
+        to_bytes(ctxt, &structure(254)).unwrap_err(),
+        to_bytes(ctxt, &as_variant::Serialize(&Wide)).unwrap_err(),
+        encoding(254).deserialize::<Variant<'_>>().unwrap_err(),
+        encoding(254)
+            .deserialize::<as_variant::Deserialize<'_, u8>>()
+            .err()
+            .unwrap(),
+    ] {
+        assert_eq!(
+            error.to_string(),
+            "invalid length 256, expected a signature of at most 255 bytes"
+        );
+    }
+}
+
+/// A variant's signature must describe exactly one type.
+#[test]
+fn variants_of_no_type_or_several() {
+    let ctxt = Context::new(LE, 0);
+    // A variant whose value is 2 bytes.
+    let variant = |signature| Data::new(format!("\x07\x08\0{signature}").into_bytes(), ctxt);
+
+    let expected = Variant::new((7_u8, 8_u8));
+    let data = variant("(yy)");
+    assert_eq!(data.deserialize::<Variant<'_>>().unwrap().0, expected);
+
+    for signature in ["yy", "(y)(y)"] {
+        assert!(matches!(
+            variant(signature).deserialize::<Variant<'_>>(),
+            Err(Error::SignatureParse(_))
+        ));
+    }
+    assert!(matches!(
+        variant("yy").deserialize::<as_variant::Deserialize<'_, (u8, u8)>>(),
+        Err(Error::SignatureParse(_))
+    ));
+    assert!(matches!(
+        to_bytes(ctxt, &as_variant::Serialize(&())),
+        Err(Error::SignatureParse(_))
+    ));
 }
