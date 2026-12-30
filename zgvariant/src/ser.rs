@@ -673,8 +673,6 @@ where
             .get(1)
             .filter(|&f| matches!(f, Signature::Structure(_)));
 
-        let alignment = ser.0.signature.alignment_gvariant();
-        ser.0.add_padding(alignment)?;
         let mut struct_ser = Self::structure(ser)?;
         struct_ser.serialize_struct_element(&variant_index)?;
 
