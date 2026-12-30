@@ -419,8 +419,10 @@ where
     where
         T: ?Sized + Serialize,
     {
-        StructSerializer::enum_variant(self, variant_index)
-            .and_then(|mut ser| ser.serialize_element(value))
+        let mut ser = StructSerializer::enum_variant(self, variant_index)?;
+        ser.serialize_element(value)?;
+
+        ser.end_struct()
     }
 
     fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq> {
@@ -813,10 +815,13 @@ where
             ().serialize(&mut *self.ser)?;
         }
 
-        if self.signature.is_fixed_sized() {
+        // This is the signature of the whole value. For an enum variant, `self.signature` can be
+        // that of its data. The alignment of the whole is a multiple of that of the data, so its
+        // padding is enough for both.
+        let signature = self.ser.0.signature;
+        if signature.is_fixed_sized() {
             debug_assert!(offsets.is_empty());
-            let alignment = self.signature.alignment_gvariant();
-            self.ser.0.add_padding(alignment)?;
+            self.ser.0.add_padding(signature.alignment_gvariant())?;
         }
 
         let struct_len = self.ser.0.bytes_written - self.start;

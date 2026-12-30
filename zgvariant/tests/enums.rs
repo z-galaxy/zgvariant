@@ -1,7 +1,11 @@
 use std::{collections::BTreeMap, fmt::Debug};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use zgvariant::{BE, Error, LE, Type, serialized::Context, to_bytes, to_bytes_for_signature};
+use zgvariant::{
+    BE, Error, LE, Type,
+    serialized::{Context, Data},
+    to_bytes, to_bytes_for_signature,
+};
 
 #[macro_use]
 mod common {
@@ -255,6 +259,97 @@ fn framing_offsets_of_fields() {
         &named,
         &(1u32, ("bc", 8u8)),
         &[1, 0, 0, 0, b'b', b'c', 0, 8, 3],
+    );
+}
+
+// The bytes are those that GLib gives for the tuples that the variants stand for.
+#[test]
+fn padding_at_the_end() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    enum Byte {
+        First(u8),
+        Second(u8),
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    enum Bytes {
+        Tuple(u8, u8),
+        Struct { first: u8, second: u8 },
+    }
+
+    assert_bytes(&Byte::Second(7), &(1u32, 7u8), &[1, 0, 0, 0, 7, 0, 0, 0]);
+    assert_bytes(
+        &Some(Byte::Second(7)),
+        &Some((1u32, 7u8)),
+        &[1, 0, 0, 0, 7, 0, 0, 0],
+    );
+    assert_bytes(
+        &vec![Byte::First(7), Byte::Second(8)],
+        &vec![(0u32, 7u8), (1, 8)],
+        &[0, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0, 8, 0, 0, 0],
+    );
+    assert_bytes(
+        &(Byte::Second(7), 8u8),
+        &((1u32, 7u8), 8u8),
+        &[1, 0, 0, 0, 7, 0, 0, 0, 8, 0, 0, 0],
+    );
+    assert_bytes(
+        &Bytes::Tuple(7, 8),
+        &(0u32, (7u8, 8u8)),
+        &[0, 0, 0, 0, 7, 8, 0, 0],
+    );
+    let bytes = Bytes::Struct {
+        first: 7,
+        second: 8,
+    };
+    assert_bytes(&bytes, &(1u32, (7u8, 8u8)), &[1, 0, 0, 0, 7, 8, 0, 0]);
+
+    // zgvariant 2.0 encoded a variant without this padding.
+    let unpadded = Data::new(&[1, 0, 0, 0, 7], Context::new(LE, 0));
+    unpadded.deserialize::<Byte>().unwrap_err();
+}
+
+// The data of this variant is a zero byte, so the variant has padding at its end too.
+#[test]
+fn newtype_variant_of_unit_struct() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    enum Op {
+        Reset(Marker),
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    struct Marker;
+
+    assert_same_encoding(&(Op::Reset(Marker), 9u8), &((0u32, ()), 9u8));
+}
+
+// The data of each of these variants is a structure without fields: a zero byte. The bytes are
+// those that GLib gives for the tuples that the variants stand for.
+#[test]
+fn variants_without_fields() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    enum Op {
+        Reset(Marker),
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    struct Marker();
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    enum Empty {
+        Tuple(),
+        Struct {},
+    }
+
+    assert_bytes(
+        &(Op::Reset(Marker()), 9u8),
+        &((0u32, Marker()), 9u8),
+        &[0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0],
+    );
+    assert_bytes(
+        &vec![Empty::Struct {}, Empty::Tuple()],
+        &vec![(1u32, Marker()), (0, Marker())],
+        &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     );
 }
 

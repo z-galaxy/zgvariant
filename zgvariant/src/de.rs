@@ -513,13 +513,28 @@ impl<'de, 'd, 'sig> de::Deserializer<'de> for &'d mut Deserializer<'de, 'sig> {
     where
         V: Visitor<'de>,
     {
-        let alignment = self.0.signature.alignment_gvariant();
+        let signature = self.0.signature;
+        // If no variant holds data, the enum is a number or a string. These have no padding at
+        // their end.
+        if !matches!(signature, Signature::Structure(_)) {
+            return visitor.visit_enum(crate::de::Enum { de: self, name });
+        }
+
+        let alignment = signature.alignment_gvariant();
         self.0.parse_padding(alignment)?;
+        let start = self.0.pos;
 
         let v = visitor.visit_enum(crate::de::Enum {
             de: &mut *self,
             name,
         })?;
+
+        // A structure of a fixed size has padding at its end. A unit variant isn't a structure,
+        // even if the signature is that of one: only its index is encoded.
+        let has_data = self.0.pos > start + size_of::<u32>();
+        if has_data && signature.is_fixed_sized() {
+            self.0.parse_padding(alignment)?;
+        }
 
         Ok(v)
     }
