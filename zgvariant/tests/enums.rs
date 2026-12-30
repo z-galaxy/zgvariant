@@ -232,6 +232,32 @@ fn fields_after_index() {
     assert_eq!(encoded.bytes(), [0, 0, 0, 0, 7, b'a', 0]);
 }
 
+// The bytes are those that GLib gives for the tuples that the variants stand for.
+#[test]
+fn framing_offsets_of_fields() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    enum Named {
+        Tuple(String, u8),
+        Struct { name: String, id: u8 },
+    }
+
+    // The last byte is the framing offset of the name. It counts from the first field.
+    assert_bytes(
+        &Named::Tuple("a".into(), 7),
+        &(0u32, ("a", 7u8)),
+        &[0, 0, 0, 0, b'a', 0, 7, 2],
+    );
+    let named = Named::Struct {
+        name: "bc".into(),
+        id: 8,
+    };
+    assert_bytes(
+        &named,
+        &(1u32, ("bc", 8u8)),
+        &[1, 0, 0, 0, b'b', b'c', 0, 8, 3],
+    );
+}
+
 #[derive(Serialize)]
 enum Unit {
     First,
@@ -247,6 +273,18 @@ enum NewType {
 enum Fields {
     Tuple(u8, String),
     Struct { id: u8, name: String },
+}
+
+/// Assert the same as [`assert_same_encoding`], and that the little-endian encoding is `bytes`.
+fn assert_bytes<E, T>(value: &E, tuples: &T, bytes: &[u8])
+where
+    E: Debug + PartialEq + Serialize + DeserializeOwned + Type,
+    T: Serialize + Type,
+{
+    assert_same_encoding(value, tuples);
+
+    let encoded = to_bytes(Context::new(LE, 0), value).unwrap();
+    assert_eq!(encoded.bytes(), bytes);
 }
 
 /// Assert that a value with enum variants in it encodes to the same bytes as the tuples that these

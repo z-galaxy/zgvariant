@@ -704,8 +704,11 @@ where
         if let Signature::Structure(fields) = struct_ser.signature
             && let Some(data @ Signature::Structure(_)) = fields.get(1)
         {
+            // The index has a fixed size and the data comes last, so neither has a framing offset.
+            // The offsets are all those of the fields, counted from the start of the data.
             struct_ser.ser.0.add_padding(data.alignment_gvariant())?;
             struct_ser.signature = data;
+            struct_ser.start = struct_ser.ser.0.bytes_written;
             struct_ser.field_idx = 0;
         }
 
