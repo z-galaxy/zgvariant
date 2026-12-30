@@ -70,6 +70,20 @@ use crate::{
 ///     (i16::MAX, Str::from("hello"), true),
 /// );
 /// ```
+///
+/// # Memory
+///
+/// A `Variant` takes 48 bytes on 64-bit targets and 24 on 32-bit ones, whatever the type of its
+/// value. It holds each value in a container as a `Variant` of its own. So a large array of small
+/// values takes many times as much memory as its encoding: one of bytes (`ay`) takes at least 48
+/// times as much on 64-bit targets. If you know the type of a value, deserialize it as that type
+/// instead, such as an `ay` as a `Vec<u8>`.
+///
+/// Each container in a value takes a `Variant` too. So on 64-bit targets, a byte inside 32
+/// structures takes more than 1500 bytes. If your data comes from an untrusted source, limit its
+/// size before you deserialize it as a `Variant` or an [`OwnedVariant`].
+///
+/// [`OwnedVariant`]: struct@OwnedVariant
 #[derive(Debug, PartialEq, PartialOrd)]
 pub enum Variant<'a> {
     // Simple types
