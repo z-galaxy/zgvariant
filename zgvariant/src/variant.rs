@@ -20,7 +20,7 @@ use serde::{
 use crate::{
     Array, Dict, DynamicType, Maybe, ObjectPath, OwnedVariant, Signature, Str, Structure,
     StructureBuilder, Type, array_display_fmt, dict_display_fmt, maybe_display_fmt,
-    structure_display_fmt, utils::*,
+    structure_display_fmt,
 };
 
 /// A generic container, in the form of an enum that holds exactly one value of any of the other
@@ -191,7 +191,7 @@ impl<'a> Variant<'a> {
         T: Into<Self> + DynamicType,
     {
         // With specialization, we wouldn't have this
-        if value.signature() == VARIANT_SIGNATURE_STR {
+        if value.signature() == Signature::Variant {
             Self::Variant(Box::new(value.into()))
         } else {
             value.into()
