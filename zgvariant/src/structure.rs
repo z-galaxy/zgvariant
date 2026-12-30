@@ -445,7 +445,7 @@ impl<'de> DeserializeSeed<'de> for OwnedStructureSeed {
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         deserializer
             .deserialize_seq(StructureVisitor { signature: self.0 })
-            .and_then(|s| match s.try_to_owned() {
+            .and_then(|s| match s.try_into_owned() {
                 Ok(s) => Ok(OwnedStructure(s)),
                 Err(e) => Err(D::Error::custom(e)),
             })
