@@ -128,9 +128,13 @@ fn object_path_parse(c: &mut Criterion) {
     const PATH: &str = "/a/very/very_very/veeeeeeeeeeeeeery/long/long_long/long/long/\
         _/long_path/to_test_parsing_of/paths/you/see";
 
-    c.bench_function("object_path_parse", |b| {
+    // CodSpeed simulates a single run, with empty CPU caches. Loading the code and the path into
+    // them takes about as long as parsing one path, and depends on where the linker puts them.
+    c.bench_function("object_path_parse_100_times", |b| {
         b.iter(|| {
-            zgvariant::ObjectPath::try_from(black_box(PATH)).unwrap();
+            for _ in 0..100 {
+                zgvariant::ObjectPath::try_from(black_box(PATH)).unwrap();
+            }
         })
     });
 }
