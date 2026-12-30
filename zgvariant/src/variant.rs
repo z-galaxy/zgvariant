@@ -734,11 +734,11 @@ impl Visitor<'_> for FieldVisitor {
         self.visit_bytes(name.as_bytes())
     }
 
-    // The names are bytes in Bencode.
+    // The names are bytes in Bencode. Up to 4.2.0, zvariant wrote them with a path.
     fn visit_bytes<E>(self, name: &[u8]) -> Result<Field, E> {
         Ok(match name {
-            b"signature" => Field::Signature,
-            b"value" => Field::Value,
+            b"signature" | b"zvariant::Value::Signature" => Field::Signature,
+            b"value" | b"zvariant::Value::Value" => Field::Value,
             _ => Field::Unknown,
         })
     }
@@ -1021,6 +1021,7 @@ mod tests {
         for json in [
             r#"{"signature":"g","value":"s"}"#,
             r#"{"x":[1],"signature":"g","y":null,"value":"s","z":{"signature":"o"}}"#,
+            r#"{"zvariant::Value::Signature":"g","zvariant::Value::Value":"s"}"#,
         ] {
             let value: Variant<'_> = serde_json::from_str(json).unwrap();
             assert_eq!(value, Variant::from(Signature::Str), "{json}");

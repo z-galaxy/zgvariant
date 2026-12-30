@@ -165,6 +165,12 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_names_that_zvariant_4_wrote() {
+        let json = r#"{"zvariant::Value::Signature":"u","zvariant::Value::Value":42}"#;
+        assert_eq!(from_json::<u32>(json).unwrap(), 42);
+    }
+
+    #[test]
     fn invalid_json() {
         for (json, expected) in [
             // The signature is checked before the value, unless that comes first.
