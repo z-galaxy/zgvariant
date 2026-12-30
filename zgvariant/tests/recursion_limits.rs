@@ -1,4 +1,8 @@
-use zgvariant::{Error, LE, MaxDepthExceeded, Variant, serialized::Context, to_bytes};
+use serde::Serialize;
+use zgvariant::{
+    Error, LE, MaxDepthExceeded, Signature, Variant, serialized::Context, to_bytes,
+    to_bytes_for_signature,
+};
 
 #[test]
 fn recursion_limits() {
@@ -54,4 +58,45 @@ fn recursion_limits() {
     // TODO:
     //
     // * Test deserializers.
+}
+
+// Each newtype variant adds one structure. Check both sides of the limit of 32 nested structures.
+#[test]
+fn enum_variants() {
+    #[derive(Serialize)]
+    enum NewType {
+        Number(u32),
+        Nested(Box<NewType>),
+    }
+
+    for (num_variants, fits) in [(32, true), (33, false)] {
+        let value = (1..num_variants).fold(NewType::Number(7), |value, _| {
+            NewType::Nested(Box::new(value))
+        });
+        let signature = (0..num_variants).fold(Signature::U32, |data, _| {
+            Signature::structure([Signature::U32, data])
+        });
+        assert_structures_fit(&value, &signature, num_variants, fits);
+    }
+}
+
+/// Assert that `value`, the number 7 in `num_variants` nested enum variants, serializes. If `fits`
+/// is `false`, the value has too many nested structures. Assert that it fails then.
+fn assert_structures_fit<T>(value: &T, signature: &Signature, num_variants: usize, fits: bool)
+where
+    T: Serialize,
+{
+    // The indexes of the variants, followed by the number.
+    let mut bytes = [1, 0, 0, 0].repeat(num_variants - 1);
+    bytes.extend([0, 0, 0, 0, 7, 0, 0, 0]);
+
+    let ctxt = Context::new(LE, 0);
+    let encoded = to_bytes_for_signature(ctxt, signature, value);
+
+    if fits {
+        assert_eq!(encoded.unwrap().bytes(), bytes);
+    } else {
+        let error = Error::MaxDepthExceeded(MaxDepthExceeded::Structure);
+        assert_eq!(encoded.unwrap_err(), error);
+    }
 }

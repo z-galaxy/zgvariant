@@ -156,6 +156,82 @@ fn arrays_of_variants_with_data() {
     );
 }
 
+#[test]
+fn newtype_variants_of_structures() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    enum Op {
+        Add(Item),
+        Remove(Item),
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    struct Item(u8, String);
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    enum Nested {
+        First(Fields),
+        Second(Fields),
+    }
+
+    assert_same_encoding(&Op::Remove(Item(7, "a".into())), &(1u32, (7u8, "a")));
+    assert_same_encoding(
+        &vec![
+            Op::Add(Item(7, "a".into())),
+            Op::Remove(Item(8, "bc".into())),
+        ],
+        &vec![(0u32, (7u8, "a")), (1, (8, "bc"))],
+    );
+    assert_same_encoding(
+        &vec![
+            Nested::First(Fields::Tuple(7, "a".into())),
+            Nested::Second(Fields::Tuple(8, "bc".into())),
+        ],
+        &vec![(0u32, (0u32, (7u8, "a"))), (1, (0, (8, "bc")))],
+    );
+}
+
+// A signature written by hand can have a structure around the data of a newtype variant that holds
+// no structure. An array or an FD, for example, doesn't serialize with such a signature. The same
+// signature is right for a structure of one field.
+#[test]
+fn structure_around_data() {
+    #[derive(Serialize)]
+    enum Op<T> {
+        Set(T),
+    }
+
+    #[derive(Serialize)]
+    struct OneField<T> {
+        value: T,
+    }
+
+    let ctxt = Context::new(LE, 0);
+
+    assert_mismatch("(u(as))", &Op::Set(vec!["a"]));
+
+    assert_mismatch("(u(s))", &Op::Set(Unit::First));
+    let value = Op::Set(OneField { value: Unit::First });
+    let encoded = to_bytes_for_signature(ctxt, "(u(s))", &value).unwrap();
+    assert_eq!(encoded.bytes(), b"\0\0\0\0First\0");
+
+    #[cfg(unix)]
+    {
+        // An FD serializes as an `i32`.
+        let error = to_bytes_for_signature(ctxt, "(u(h))", &Op::Set(0i32)).unwrap_err();
+        assert!(matches!(error, Error::UnsupportedType(_)), "{error:?}");
+    }
+}
+
+// A signature written by hand can have the fields of a variant right after its index. A variant
+// only serializes to this layout: it doesn't deserialize from it.
+#[test]
+fn fields_after_index() {
+    let value = Fields::Tuple(7, "a".into());
+    let encoded = to_bytes_for_signature(Context::new(LE, 0), "(uys)", &value).unwrap();
+
+    assert_eq!(encoded.bytes(), [0, 0, 0, 0, 7, b'a', 0]);
+}
+
 #[derive(Serialize)]
 enum Unit {
     First,
