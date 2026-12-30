@@ -392,13 +392,12 @@ where
         variant: &'static str,
     ) -> Result<()> {
         match self.0.signature {
-            Signature::Str => variant.serialize(self),
-            // A unit variant is no structure. Its index must not take the place of a string.
-            Signature::Structure(fields) if matches!(fields.get(0), Some(Signature::Str)) => Err(
-                Error::SignatureMismatch(self.0.signature.clone(), "`s` or `u`".to_string()),
-            ),
-            _ => variant_index.serialize(self),
+            Signature::Str => return variant.serialize(self),
+            Signature::Structure(fields) => self.prep_unit_variant(fields.get(0))?,
+            _ => (),
         }
+
+        variant_index.serialize(self)
     }
 
     fn serialize_newtype_struct<T>(self, _name: &'static str, value: &T) -> Result<()>
@@ -539,6 +538,30 @@ where
 
     fn is_human_readable(&self) -> bool {
         false
+    }
+}
+
+impl<W> Serializer<'_, W>
+where
+    W: Write + Seek,
+{
+    /// Prepare to serialize a unit variant whose signature is a structure.
+    ///
+    /// This is the signature of the variants of the enum that hold data. A unit variant is only its
+    /// index, but it has the alignment of the structure.
+    // Few enums have such a signature. Inlined, this function would slow down the other enums.
+    #[cold]
+    fn prep_unit_variant(&mut self, first_field: Option<&Signature>) -> Result<()> {
+        // The index must not take the place of a string.
+        if matches!(first_field, Some(Signature::Str)) {
+            return Err(Error::SignatureMismatch(
+                self.0.signature.clone(),
+                "`s` or `u`".to_string(),
+            ));
+        }
+        self.0.add_padding(self.0.signature.alignment_gvariant())?;
+
+        Ok(())
     }
 }
 
