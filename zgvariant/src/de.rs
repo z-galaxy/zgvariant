@@ -180,6 +180,16 @@ impl<'de, 'sig> Deserializer<'de, 'sig> {
             container_depths: Default::default(),
         }))
     }
+
+    /// Leave an array, and go past its elements and their framing offsets.
+    ///
+    /// Call this once the visitor has returned. A visitor can stop before the last element. It can
+    /// also ask for more elements after it got `None`.
+    fn end_array(&mut self) {
+        // An array always takes all the bytes that are left.
+        self.0.pos = self.0.bytes.len();
+        self.0.container_depths = self.0.container_depths.dec_array();
+    }
 }
 
 macro_rules! deserialize_basic {
@@ -459,10 +469,17 @@ impl<'de, 'd, 'sig> de::Deserializer<'de> for &'d mut Deserializer<'de, 'sig> {
                 visitor.visit_seq(value_de)
             }
             Signature::Array(_) => {
-                let array_de = ArrayDeserializer::new(self)?;
-                visitor.visit_seq(array_de)
+                let v = visitor.visit_seq(ArrayDeserializer::new(&mut *self)?);
+                self.end_array();
+
+                v
             }
-            Signature::Dict { .. } => visitor.visit_map(ArrayDeserializer::new(self)?),
+            Signature::Dict { .. } => {
+                let v = visitor.visit_map(ArrayDeserializer::new(&mut *self)?);
+                self.end_array();
+
+                v
+            }
             Signature::Structure(_) => visitor.visit_seq(StructureDeserializer::new(self)?),
             Signature::U8 => {
                 // Empty struct: encoded as a `0u8`.
@@ -571,8 +588,6 @@ struct ArrayDeserializer<'d, 'de, 'sig> {
     value_signature: Option<&'sig Signature>,
     // All offsets (GVariant-specific)
     offsets: Option<FramingOffsets>,
-    // Length of all the offsets after the array
-    offsets_len: usize,
     // size of the framing offset of last dict-entry key read (GVariant-specific)
     key_offset_size: Option<FramingOffsetSize>,
 }
@@ -601,7 +616,7 @@ impl<'d, 'de, 'sig> ArrayDeserializer<'d, 'de, 'sig> {
                 }
             };
 
-        let (offsets, offsets_len, key_offset_size) = if !fixed_sized_child {
+        let (offsets, key_offset_size) = if !fixed_sized_child {
             let (array_offsets, offsets_len) =
                 FramingOffsets::from_encoded_array(subslice(de.0.bytes, de.0.pos..)?)?;
             len -= offsets_len;
@@ -614,9 +629,9 @@ impl<'d, 'de, 'sig> ArrayDeserializer<'d, 'de, 'sig> {
                 None
             };
 
-            (Some(array_offsets), offsets_len, key_offset_size)
+            (Some(array_offsets), key_offset_size)
         } else {
-            (None, 0, None)
+            (None, None)
         };
         let start = de.0.pos;
 
@@ -628,7 +643,6 @@ impl<'d, 'de, 'sig> ArrayDeserializer<'d, 'de, 'sig> {
             child_signature,
             value_signature,
             offsets,
-            offsets_len,
             key_offset_size,
         })
     }
@@ -663,9 +677,6 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for ArrayDeserializer<'d, 'de, 'sig> {
         T: DeserializeSeed<'de>,
     {
         if self.done() {
-            self.de.0.pos += self.offsets_len;
-            self.de.0.container_depths = self.de.0.container_depths.dec_array();
-
             return Ok(None);
         }
 
@@ -706,9 +717,6 @@ impl<'d, 'de, 'sig> MapAccess<'de> for ArrayDeserializer<'d, 'de, 'sig> {
         K: DeserializeSeed<'de>,
     {
         if self.done() {
-            self.de.0.pos += self.offsets_len;
-            self.de.0.container_depths = self.de.0.container_depths.dec_array();
-
             return Ok(None);
         }
 
