@@ -593,11 +593,13 @@ where
 #[doc(hidden)]
 pub struct StructSerializer<'ser, 'b, W> {
     ser: &'b mut Serializer<'ser, W>,
+    // The signature of the structure or variant whose fields we serialize.
+    signature: &'ser Signature,
+    // The container depths of these fields.
+    container_depths: ContainerDepths,
     start: usize,
     // All offsets
     offsets: Option<FramingOffsets>,
-    // The original container depths. We restore to that at the end.
-    container_depths: ContainerDepths,
     // Index of the next field to serialize.
     field_idx: usize,
 }
@@ -613,14 +615,13 @@ where
             _ => None,
         };
         let start = ser.0.bytes_written;
-        let container_depths = ser.0.container_depths;
-        ser.0.container_depths = ser.0.container_depths.inc_variant()?;
 
         Ok(Self {
+            signature: ser.0.signature,
+            container_depths: ser.0.container_depths.inc_variant()?,
             ser,
             offsets,
             start,
-            container_depths,
             field_idx: 0,
         })
     }
@@ -634,14 +635,13 @@ where
             _ => None,
         };
         let start = ser.0.bytes_written;
-        let container_depths = ser.0.container_depths;
-        ser.0.container_depths = ser.0.container_depths.inc_structure()?;
 
         Ok(Self {
+            signature: ser.0.signature,
+            container_depths: ser.0.container_depths.inc_structure()?,
             ser,
             offsets,
             start,
-            container_depths,
             field_idx: 0,
         })
     }
@@ -651,12 +651,12 @@ where
         serde::Serializer::serialize_u8(&mut *ser, 0)?;
 
         let start = ser.0.bytes_written;
-        let container_depths = ser.0.container_depths;
         Ok(Self {
+            signature: ser.0.signature,
+            container_depths: ser.0.container_depths,
             ser,
             offsets: None,
             start,
-            container_depths,
             field_idx: 0,
         })
     }
@@ -682,8 +682,8 @@ where
             // Add struct padding for inner struct and pretend we're the inner struct.
             let alignment = field.alignment_gvariant();
             struct_ser.ser.0.add_padding(alignment)?;
+            struct_ser.signature = field;
             struct_ser.field_idx = 0;
-            struct_ser.ser.0.signature = field;
         }
 
         Ok(struct_ser)
@@ -693,7 +693,7 @@ where
     where
         T: ?Sized + Serialize,
     {
-        let signature = self.ser.0.signature;
+        let signature = self.signature;
         let (field_signature, is_variant_value) = match signature {
             Signature::Variant => {
                 match &self.ser.0.value_sign {
@@ -727,7 +727,7 @@ where
             writer: self.ser.0.writer,
             bytes_written,
             value_sign: None,
-            container_depths: self.ser.0.container_depths,
+            container_depths: self.container_depths,
         });
 
         value.serialize(&mut ser)?;
@@ -759,17 +759,14 @@ where
     }
 
     fn end_struct(self) -> Result<()> {
-        // Restore the original container depths.
-        self.ser.0.container_depths = self.container_depths;
-
         let mut offsets = match self.offsets {
             Some(offsets) => offsets,
             None => return Ok(()),
         };
 
-        if self.ser.0.signature.is_fixed_sized() {
+        if self.signature.is_fixed_sized() {
             debug_assert!(offsets.is_empty());
-            let alignment = self.ser.0.signature.alignment_gvariant();
+            let alignment = self.signature.alignment_gvariant();
             self.ser.0.add_padding(alignment)?;
         }
 
