@@ -23,6 +23,21 @@ fn unit() {
         .0;
 }
 
+// The encoding of a unit struct is a zero byte, the same as that of `()`.
+#[test]
+fn unit_struct() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    struct Marker;
+
+    assert_bytes(&Marker, &[0]);
+    assert_bytes(&vec![Marker, Marker], &[0, 0]);
+    // The last byte is the framing offset of the `Option`.
+    assert_bytes(&(Some(Marker), 9u8), &[0, 9, 1]);
+
+    let data = Data::new(&[1], Context::new(LE, 0));
+    data.deserialize::<Marker>().unwrap_err();
+}
+
 // The encoding of a structure without fields is a zero byte, the same as that of `()`. The bytes
 // are those that GLib gives.
 #[test]
