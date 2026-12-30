@@ -672,13 +672,55 @@ impl<'de> Visitor<'de> for ValueVisitor {
 }
 
 /// The fields of a variant, in the formats that name them.
-#[derive(serde::Deserialize)]
-#[serde(field_identifier, rename_all = "lowercase")]
 pub(crate) enum Field {
     Signature,
     Value,
-    #[serde(other)]
     Unknown,
+}
+
+impl<'de> Deserialize<'de> for Field {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        // Not `deserialize_identifier`, which fails on the keys of a map in RON.
+        deserializer.deserialize_any(FieldVisitor)
+    }
+}
+
+struct FieldVisitor;
+
+impl Visitor<'_> for FieldVisitor {
+    type Value = Field;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a field of a Variant")
+    }
+
+    fn visit_str<E>(self, name: &str) -> Result<Field, E>
+    where
+        E: Error,
+    {
+        self.visit_bytes(name.as_bytes())
+    }
+
+    // The names are bytes in Bencode.
+    fn visit_bytes<E>(self, name: &[u8]) -> Result<Field, E> {
+        Ok(match name {
+            b"signature" => Field::Signature,
+            b"value" => Field::Value,
+            _ => Field::Unknown,
+        })
+    }
+
+    // Packed CBOR has the index of each field instead of its name.
+    fn visit_u64<E>(self, index: u64) -> Result<Field, E> {
+        Ok(match index {
+            0 => Field::Signature,
+            1 => Field::Value,
+            _ => Field::Unknown,
+        })
+    }
 }
 
 pub(crate) struct SignatureSeed<'sig> {
@@ -941,6 +983,8 @@ impl Clone for Variant<'_> {
 mod tests {
     use std::collections::HashMap;
 
+    use serde::de::value::{self, MapDeserializer};
+
     use super::*;
     use crate::{LE, serialized::Context, to_bytes};
 
@@ -953,6 +997,30 @@ mod tests {
             let value: Variant<'_> = serde_json::from_str(json).unwrap();
             assert_eq!(value, Variant::from(Signature::Str), "{json}");
         }
+
+        // RON has them as identifiers in a structure, but as strings in a map.
+        for ron in [
+            r#"(signature:"g",value:"s")"#,
+            r#"{"signature":"g","value":"s"}"#,
+        ] {
+            let value: Variant<'_> = ron::from_str(ron).unwrap();
+            assert_eq!(value, Variant::from(Signature::Str), "{ron}");
+        }
+
+        // Packed CBOR has their indices.
+        let packed = MapDeserializer::<_, value::Error>::new([(0_u8, "g"), (1, "s")].into_iter());
+        assert_eq!(
+            Variant::deserialize(packed).unwrap(),
+            Variant::from(Signature::Str)
+        );
+
+        // The names are bytes in Bencode.
+        let bytes = [(&b"signature"[..], "g"), (b"value", "s")].into_iter();
+        let bencode = MapDeserializer::<_, value::Error>::new(bytes);
+        assert_eq!(
+            Variant::deserialize(bencode).unwrap(),
+            Variant::from(Signature::Str)
+        );
 
         for (json, error) in [
             (
