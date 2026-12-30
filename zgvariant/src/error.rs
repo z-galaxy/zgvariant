@@ -62,8 +62,9 @@ pub enum Error {
     MaxDepthExceeded(MaxDepthExceeded),
     /// Error from parsing a signature.
     SignatureParse(crate::signature::Error),
-    /// Attempted to create an empty structure (which is not allowed by the GVariant
-    /// specification).
+    /// Attempted to create an empty structure.
+    ///
+    /// GVariant allows such structures, so nothing returns this error anymore.
     EmptyStructure,
     /// Invalid object path.
     InvalidObjectPath,

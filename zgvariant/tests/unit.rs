@@ -7,7 +7,8 @@ use serde::{
     de::{DeserializeOwned, IgnoredAny},
 };
 use zgvariant::{
-    BE, DeserializeDict, LE, SerializeDict, Signature, Type, Variant, as_variant,
+    BE, DeserializeDict, LE, SerializeDict, Signature, Structure, StructureBuilder, Type, Variant,
+    as_variant,
     serialized::{Context, Data},
     serialized_size, signature, to_bytes, to_bytes_for_signature,
 };
@@ -131,6 +132,21 @@ fn signature_strings() {
     assert_eq!(encoded.bytes(), [0, 0]);
     let decoded: Vec<()> = encoded.deserialize_for_signature("a()").unwrap().0;
     assert_eq!(decoded, [(), ()]);
+}
+
+#[test]
+fn structure() {
+    let unit = StructureBuilder::new().build().unwrap();
+    assert_eq!(*unit.signature(), "()");
+    assert_eq!(unit.to_string(), "()");
+
+    let encoded = to_bytes(Context::new(LE, 0), &unit).unwrap();
+    assert_eq!(encoded.bytes(), [0]);
+    let (decoded, len): (Structure<'_>, _) = encoded
+        .deserialize_for_dynamic_signature(unit.signature())
+        .unwrap();
+    assert_eq!(decoded, unit);
+    assert_eq!(len, 1);
 }
 
 /// A signature that is itself a value can have the unit type in it.

@@ -72,12 +72,10 @@ impl<'a> StructureBuilder<'a> {
 
     /// Build the `Structure`.
     ///
+    /// Without any fields, this is a value of GVariant's unit type, `()`.
+    ///
     /// [`Structure`]: struct.Structure.html
     pub fn build(self) -> crate::Result<Structure<'a>> {
-        if self.0.is_empty() {
-            return Err(crate::Error::EmptyStructure);
-        }
-
         let fields_signatures: Box<[Signature]> = self
             .0
             .iter()
