@@ -81,9 +81,9 @@ impl<const CAP: usize> Type for heapless::String<CAP> {
     const SIGNATURE: &'static Signature = &Signature::Str;
 }
 
-// Empty type deserves empty signature
+// A structure without fields is GVariant's unit type.
 impl Type for () {
-    const SIGNATURE: &'static Signature = &Signature::Unit;
+    const SIGNATURE: &'static Signature = &Signature::static_structure(&[]);
 }
 
 macro_rules! impl_type_for_deref {

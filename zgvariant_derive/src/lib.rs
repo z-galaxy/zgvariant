@@ -99,6 +99,20 @@ fn config() -> Config {
 /// assert_eq!(StructFields::SIGNATURE, "(u(qxs))");
 /// ```
 ///
+/// Unit structs and tuple structs without fields are of GVariant's unit type, `()`:
+///
+/// ```
+/// use zgvariant::Type;
+///
+/// #[derive(Type)]
+/// struct Unit;
+/// assert_eq!(Unit::SIGNATURE, "()");
+///
+/// #[derive(Type)]
+/// struct Tuple();
+/// assert_eq!(Tuple::SIGNATURE, "()");
+/// ```
+///
 /// # Custom signatures
 ///
 /// A `#[zgvariant(signature = "...")]` attribute lets you hardcode the signature instead of
@@ -619,6 +633,10 @@ pub fn owned_variant_macro_derive(input: TokenStream) -> TokenStream {
 /// // Structures
 /// let sig = signature!("(isx)");
 /// assert_eq!(sig.to_string(), "(isx)");
+///
+/// // The unit type, a structure without fields
+/// let sig = signature!("()");
+/// assert_eq!(sig.to_string(), "()");
 /// ```
 ///
 /// ## Const signatures

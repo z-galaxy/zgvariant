@@ -6,7 +6,7 @@ use serde::{
 use std::fmt::{Display, Write};
 
 use crate::{
-    DynamicDeserialize, DynamicType, OwnedVariant, Signature, Variant,
+    DynamicDeserialize, DynamicType, OwnedVariant, Signature, Type, Variant,
     shared_signature::{SharedSignature, SignatureRef},
     value_display_fmt,
     variant::SignatureSeed,
@@ -72,12 +72,10 @@ impl<'a> StructureBuilder<'a> {
 
     /// Build the `Structure`.
     ///
+    /// Without any fields, this is a value of GVariant's unit type, `()`.
+    ///
     /// [`Structure`]: struct.Structure.html
     pub fn build(self) -> crate::Result<Structure<'a>> {
-        if self.0.is_empty() {
-            return Err(crate::Error::EmptyStructure);
-        }
-
         let fields_signatures: Box<[Signature]> = self
             .0
             .iter()
@@ -176,7 +174,8 @@ impl<'de> Visitor<'de> for StructureVisitor {
 
 /// A helper type to wrap structs in [`Variant`].
 ///
-/// API is provided to convert from, and to tuples.
+/// API is provided to convert from, and to tuples. `()` is among them. It is GVariant's unit type,
+/// a structure without fields.
 ///
 /// [`Variant`]: enum.Variant.html
 #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
@@ -311,6 +310,62 @@ impl Serialize for Structure<'_> {
             field.serialize_value_as_tuple_struct_field(&mut structure)?;
         }
         structure.end()
+    }
+}
+
+impl From<()> for Structure<'_> {
+    #[inline]
+    fn from((): ()) -> Self {
+        Self {
+            fields: Vec::new(),
+            signature: SharedSignature::from_static(<()>::SIGNATURE),
+        }
+    }
+}
+
+impl From<()> for OwnedVariant {
+    #[inline]
+    fn from((): ()) -> Self {
+        Self(().into())
+    }
+}
+
+impl TryFrom<Structure<'_>> for () {
+    type Error = crate::Error;
+
+    fn try_from(s: Structure<'_>) -> core::result::Result<Self, Self::Error> {
+        if !s.fields.is_empty() {
+            return Err(crate::Error::IncorrectType);
+        }
+
+        Ok(())
+    }
+}
+
+impl TryFrom<&Variant<'_>> for () {
+    type Error = crate::Error;
+
+    fn try_from(v: &Variant<'_>) -> core::result::Result<Self, Self::Error> {
+        match v {
+            Variant::Structure(s) if s.fields.is_empty() => Ok(()),
+            _ => Err(crate::Error::IncorrectType),
+        }
+    }
+}
+
+impl TryFrom<Variant<'_>> for () {
+    type Error = crate::Error;
+
+    fn try_from(v: Variant<'_>) -> core::result::Result<Self, Self::Error> {
+        Self::try_from(&v)
+    }
+}
+
+impl TryFrom<OwnedVariant> for () {
+    type Error = crate::Error;
+
+    fn try_from(v: OwnedVariant) -> core::result::Result<Self, Self::Error> {
+        Self::try_from(v.inner())
     }
 }
 

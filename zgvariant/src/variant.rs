@@ -950,6 +950,13 @@ where
     where
         E: Error,
     {
+        // GVariant's unit type is a structure without fields.
+        if matches!(&*self.signature, Signature::Structure(fields) if fields.is_empty()) {
+            let unit = StructureBuilder::new().build_with_signature(self.signature);
+
+            return Ok(Variant::Structure(unit));
+        }
+
         // Serde reads some values from a buffer, such as that of an enum with a tag. The buffer
         // hands out JSON's `null` as a unit.
         self.visit_none()

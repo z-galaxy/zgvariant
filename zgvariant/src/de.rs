@@ -118,7 +118,9 @@ where
         Signature::Variant => de.deserialize_seq(visitor),
         Signature::Array(_) => de.deserialize_seq(visitor),
         Signature::Dict { .. } => de.deserialize_map(visitor),
-        Signature::Structure { .. } => de.deserialize_seq(visitor),
+        // A structure without fields is GVariant's unit type.
+        Signature::Structure(fields) if fields.is_empty() => de.deserialize_unit(visitor),
+        Signature::Structure(_) => de.deserialize_seq(visitor),
         Signature::Maybe(_) => de.deserialize_option(visitor),
     }
 }
@@ -179,6 +181,20 @@ impl<'de, 'sig> Deserializer<'de, 'sig> {
             pos: 0,
             container_depths: Default::default(),
         }))
+    }
+
+    /// Read a structure without fields. Its encoding is a zero byte.
+    fn read_unit(&mut self) -> Result<()> {
+        let byte = *subslice(self.0.bytes, self.0.pos)?;
+        if byte != 0 {
+            return Err(de::Error::invalid_value(
+                de::Unexpected::Bytes(&byte.to_le_bytes()),
+                &"0 byte expected for empty tuples (unit type)",
+            ));
+        }
+        self.0.pos += 1;
+
+        Ok(())
     }
 
     /// Leave an array, and go past its elements and their framing offsets.
@@ -428,15 +444,9 @@ impl<'de, 'd, 'sig> de::Deserializer<'de> for &'d mut Deserializer<'de, 'sig> {
     where
         V: Visitor<'de>,
     {
-        let byte = *subslice(self.0.bytes, self.0.pos)?;
-        if byte != 0 {
-            return Err(de::Error::invalid_value(
-                de::Unexpected::Bytes(&byte.to_le_bytes()),
-                &"0 byte expected for empty tuples (unit type)",
-            ));
-        }
-
-        self.0.pos += 1;
+        // The unit type is a structure without fields, so it counts as one.
+        self.0.container_depths.inc_structure()?;
+        self.read_unit()?;
 
         visitor.visit_unit()
     }
@@ -869,9 +879,8 @@ impl<'d, 'de, 'sig> StructureDeserializer<'d, 'de, 'sig> {
         let start = de.0.pos;
         let end = de.0.bytes.len();
         let offset_size = FramingOffsetSize::for_encoded_container(end - start);
-        // A structure without fields is a zero byte.
         if num_fields == 0 {
-            let _: () = serde::Deserialize::deserialize(&mut *de)?;
+            de.read_unit()?;
         }
 
         Ok(Self {
