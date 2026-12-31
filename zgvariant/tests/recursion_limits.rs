@@ -118,6 +118,31 @@ fn enum_variants() {
     }
 }
 
+// The unit type counts as a structure. The parser of signatures agrees with that.
+#[test]
+fn unit() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum NewType {
+        Unit(()),
+        Nested(Box<NewType>),
+    }
+
+    for (num_variants, fits) in [(31, true), (32, false)] {
+        let unit = Signature::static_structure(&[]);
+        let signature =
+            (0..num_variants).fold(unit, |data, _| Signature::structure([Signature::U32, data]));
+        let value = (1..num_variants).fold(NewType::Unit(()), |value, _| {
+            NewType::Nested(Box::new(value))
+        });
+        // The index of each variant, and the byte of the unit type with 3 bytes of padding.
+        let bytes = [[1, 0, 0, 0].repeat(num_variants - 1), vec![0; 8]].concat();
+        assert_structures_fit(&value, &signature, &bytes, fits);
+
+        let parsed = Signature::from_bytes(signature.to_string().as_bytes());
+        assert_eq!(parsed.is_ok(), fits);
+    }
+}
+
 /// Assert that `value` serializes to `bytes`, and that these deserialize to `value`. If `fits` is
 /// `false`, the value has too many nested structures. Assert that both fail then.
 fn assert_structures_fit<T>(value: &T, signature: &Signature, bytes: &[u8], fits: bool)

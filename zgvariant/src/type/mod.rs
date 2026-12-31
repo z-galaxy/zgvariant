@@ -58,6 +58,8 @@ pub trait Type {
     ///     <HashMap<u8, &str>>::SIGNATURE,
     ///     &Signature::static_dict(&Signature::U8, &Signature::Str),
     /// );
+    /// // GVariant's unit type is a structure without fields.
+    /// assert_eq!(<()>::SIGNATURE, &Signature::static_structure(&[]));
     /// ```
     const SIGNATURE: &'static Signature;
 }

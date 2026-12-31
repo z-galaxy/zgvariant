@@ -169,6 +169,12 @@ where
         Ok(())
     }
 
+    /// Write a structure without fields. Its encoding is a zero byte.
+    fn write_unit(&mut self) -> Result<()> {
+        self.write_all(&b"\0"[..])
+            .map_err(|e| Error::InputOutput(e.into()))
+    }
+
     fn abs_pos(&self) -> usize {
         self.ctxt.position() + self.bytes_written
     }
@@ -381,9 +387,10 @@ where
     }
 
     fn serialize_unit(self) -> Result<()> {
-        self.0
-            .write_all(&b"\0"[..])
-            .map_err(|e| Error::InputOutput(e.into()))
+        // The unit type is a structure without fields, so it counts as one.
+        self.0.container_depths.inc_structure()?;
+
+        self.0.write_unit()
     }
 
     fn serialize_unit_struct(self, _name: &'static str) -> Result<()> {
@@ -818,9 +825,8 @@ where
             None => return Ok(()),
         };
 
-        // A structure without fields is a zero byte.
         if matches!(self.signature, Signature::Structure(fields) if fields.is_empty()) {
-            ().serialize(&mut *self.ser)?;
+            self.ser.0.write_unit()?;
         }
 
         // This is the signature of the whole value. For an enum variant, `self.signature` can be

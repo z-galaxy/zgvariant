@@ -92,8 +92,12 @@ fn variants_of_no_type_or_several() {
         variant("yy").deserialize::<as_variant::Deserialize<'_, (u8, u8)>>(),
         Err(Error::SignatureParse(_))
     ));
+
+    #[derive(serde::Serialize, Type)]
+    #[zgvariant(signature = "")]
+    struct NoType;
     assert!(matches!(
-        to_bytes(ctxt, &as_variant::Serialize(&())),
+        to_bytes(ctxt, &as_variant::Serialize(&NoType)),
         Err(Error::SignatureParse(_))
     ));
 }

@@ -7,45 +7,20 @@ use serde::{
     de::{DeserializeOwned, IgnoredAny},
 };
 use zgvariant::{
-    BE, DeserializeDict, LE, SerializeDict, Signature, Structure, StructureBuilder, Type, Variant,
-    as_variant,
+    DeserializeDict, DynamicTuple, DynamicType, LE, SerializeDict, Signature, Structure,
+    StructureBuilder, Type, Variant, as_variant,
     serialized::{Context, Data},
     serialized_size, signature, to_bytes, to_bytes_for_signature,
 };
 
-#[test]
-fn unit() {
-    let ctxt = Context::new(BE, 0);
-    let encoded = to_bytes(ctxt, &()).unwrap();
-    // Unlike D-Bus, GVariant has no true zero-byte encoding: the unit type is represented the
-    // same way an empty fixed-size array is, as a single (unused) padding byte.
-    assert_eq!(encoded.len(), 1, "invalid encoding using `to_bytes`");
-    let _: () = encoded
-        .deserialize()
-        .expect("invalid decoding using `from_slice`")
-        .0;
-}
-
-// The encoding of a unit struct is a zero byte, the same as that of `()`.
-#[test]
-fn unit_struct() {
-    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
-    struct Marker;
-
-    assert_bytes(&Marker, &[0]);
-    assert_bytes(&vec![Marker, Marker], &[0, 0]);
-    // The last byte is the framing offset of the `Option`.
-    assert_bytes(&(Some(Marker), 9u8), &[0, 9, 1]);
-
-    let data = Data::new(&[1], Context::new(LE, 0));
-    data.deserialize::<Marker>().unwrap_err();
-}
-
-/// The encoding of a structure without fields is a zero byte that needs no alignment. The bytes are
-/// those that GLib gives.
+/// `()`, unit structs and tuple structs without fields are all of the unit type. Its encoding is a
+/// zero byte that needs no alignment. The bytes are those that GLib gives.
 #[test]
 fn encoding() {
+    assert_unit(());
+    assert_unit(UnitStruct);
     assert_unit(TupleStruct());
+    assert_eq!(DynamicTuple(()).signature(), "()");
 
     fn assert_unit<T>(unit: T)
     where
@@ -92,17 +67,59 @@ fn enum_variants() {
     assert_encoding(&named, "((u())u)", &bytes);
 }
 
+/// zgvariant 2.0 gave units an empty signature, and aligned the containers around them to 8 bytes.
+/// A type with an empty signature still encodes that way, so that a program can read older data.
+#[test]
+fn encoding_of_older_versions() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize, Type)]
+    #[zgvariant(signature = "")]
+    struct OldUnit;
+
+    let value = (1u8, OldUnit, 2u8);
+    assert_eq!(value.signature(), "(yy)");
+    let encoded = to_bytes(Context::new(LE, 0), &value).unwrap();
+    assert_eq!(encoded.bytes(), [1, 0, 2, 0, 0, 0, 0, 0]);
+    assert_eq!(encoded.deserialize().unwrap(), (value, 8));
+
+    let values = vec![(1u8, OldUnit), (2, OldUnit)];
+    let encoded = to_bytes(Context::new(LE, 0), &values).unwrap();
+    let bytes = [1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(encoded.bytes(), bytes);
+    assert_eq!(encoded.deserialize().unwrap(), (values, 16));
+}
+
 #[test]
 fn invalid_encoding() {
     let ctxt = Context::new(LE, 0);
     // The byte is missing in the first of these, and isn't zero in the second.
     for bytes in [&[][..], &[1]] {
         let data = Data::new(bytes, ctxt);
+        data.deserialize::<()>().unwrap_err();
+        data.deserialize::<UnitStruct>().unwrap_err();
         data.deserialize::<TupleStruct>().unwrap_err();
 
         let data = Data::new([bytes, b"\0()"].concat(), ctxt);
         data.deserialize::<Variant<'_>>().unwrap_err();
     }
+}
+
+/// To deserialize an untagged enum, Serde reads the data into a buffer first, through
+/// `deserialize_any`. The buffer has to get a unit for `()`. Otherwise, `Value::Unit(())` does not
+/// match.
+#[test]
+fn through_a_buffer() {
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Number(u8),
+        Unit(()),
+    }
+
+    let data = Data::new(&[0, 7], Context::new(LE, 0));
+    let (values, _) = data
+        .deserialize_for_signature::<_, (Value, Value)>(<((), u8)>::SIGNATURE)
+        .unwrap();
+    assert_eq!(values, (Value::Unit(()), Value::Number(7)));
 }
 
 /// The signatures that macros and functions are given can have the unit type in them.
@@ -170,53 +187,46 @@ fn signature_as_a_value() {
     assert_eq!(decoded, variant);
 }
 
-/// Structures are arrays in JSON, so one without fields is an empty array.
+/// `()` and unit structs are a `null` in JSON. Structures without fields are an empty array, as all
+/// other structures are arrays there.
 #[test]
 fn json() {
-    let json = r#"{"signature":"()","value":[]}"#;
-    let unit: Variant<'_> = serde_json::from_str(json).unwrap();
-    assert_eq!(unit.value_signature(), "()");
-    assert_eq!(serde_json::to_string(&unit).unwrap(), json);
+    let unit = Variant::from(StructureBuilder::new().build().unwrap());
+    let json = serde_json::to_string(&unit).unwrap();
+    assert_eq!(json, r#"{"signature":"()","value":[]}"#);
+    let json_of_unit = serde_json::to_string(&as_variant::Serialize(&())).unwrap();
+    assert_eq!(json_of_unit, r#"{"signature":"()","value":null}"#);
+
+    for json in [&json, &json_of_unit] {
+        let decoded: Variant<'_> = serde_json::from_str(json).unwrap();
+        assert_eq!(decoded, unit, "{json}");
+    }
+    let decoded: as_variant::Deserialize<'_, ()> = serde_json::from_str(&json_of_unit).unwrap();
+    assert_eq!(decoded.0, ());
 
     for json in [
         r#"{"signature":"()","value":[1]}"#,
         r#"{"signature":"()","value":0}"#,
+        r#"{"signature":"(y)","value":null}"#,
     ] {
         serde_json::from_str::<Variant<'_>>(json).unwrap_err();
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+struct UnitStruct;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 struct TupleStruct();
 
-/// Assert the same as [`assert_bytes`], and that `value` has the signature `signature`, and that it
-/// encodes and decodes in a variant too.
+/// Assert that `value` has the signature `signature` and the little-endian encoding `bytes`, and
+/// that it decodes from them, both on its own and in a variant.
 fn assert_encoding<T>(value: &T, signature: &str, bytes: &[u8])
 where
     T: Debug + PartialEq + Serialize + DeserializeOwned + Type,
 {
     assert_eq!(*T::SIGNATURE, signature);
-    assert_bytes(value, bytes);
 
-    // The signature of the value is at the end of a variant, after a zero byte.
-    let ctxt = Context::new(LE, 0);
-    let bytes = [bytes, b"\0", signature.as_bytes()].concat();
-    let encoded = to_bytes(ctxt, &as_variant::Serialize(value)).unwrap();
-    assert_eq!(encoded.bytes(), bytes);
-    let (decoded, _) = encoded
-        .deserialize::<as_variant::Deserialize<'_, T>>()
-        .unwrap();
-    assert_eq!(&decoded.0, value);
-    let (variant, _) = encoded.deserialize::<Variant<'_>>().unwrap();
-    assert_eq!(*variant.value_signature(), signature);
-    assert_eq!(to_bytes(ctxt, &variant).unwrap().bytes(), bytes);
-}
-
-/// Assert that the little-endian encoding of `value` is `bytes`, and that it decodes from them.
-fn assert_bytes<T>(value: &T, bytes: &[u8])
-where
-    T: Debug + PartialEq + Serialize + DeserializeOwned + Type,
-{
     let ctxt = Context::new(LE, 0);
     let encoded = to_bytes(ctxt, value).unwrap();
     assert_eq!(encoded.bytes(), bytes);
@@ -228,4 +238,16 @@ where
 
     let (IgnoredAny, len) = encoded.deserialize_for_signature(T::SIGNATURE).unwrap();
     assert_eq!(len, bytes.len());
+
+    // The signature of the value is at the end of a variant, after a zero byte.
+    let bytes = [bytes, b"\0", signature.as_bytes()].concat();
+    let encoded = to_bytes(ctxt, &as_variant::Serialize(value)).unwrap();
+    assert_eq!(encoded.bytes(), bytes);
+    let (decoded, _) = encoded
+        .deserialize::<as_variant::Deserialize<'_, T>>()
+        .unwrap();
+    assert_eq!(&decoded.0, value);
+    let (variant, _) = encoded.deserialize::<Variant<'_>>().unwrap();
+    assert_eq!(*variant.value_signature(), signature);
+    assert_eq!(to_bytes(ctxt, &variant).unwrap().bytes(), bytes);
 }

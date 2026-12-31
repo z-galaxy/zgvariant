@@ -52,7 +52,7 @@ fn struct_value() {
     #[derive(Serialize, Deserialize, Type, PartialEq, Debug)]
     struct Unit;
 
-    assert_eq!(Unit::SIGNATURE, "");
+    assert_eq!(Unit::SIGNATURE, "()");
     let encoded = to_bytes(ctxt, &Unit).unwrap();
     assert_eq!(encoded.len(), 1);
     let _decoded: Unit = encoded.deserialize().unwrap().0;

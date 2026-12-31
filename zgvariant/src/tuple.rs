@@ -18,7 +18,7 @@ pub struct DynamicTuple<T>(pub T);
 
 impl DynamicType for DynamicTuple<()> {
     fn signature(&self) -> Signature {
-        Signature::Unit
+        Signature::static_structure(&[])
     }
 }
 

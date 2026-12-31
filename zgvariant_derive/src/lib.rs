@@ -99,6 +99,20 @@ fn config() -> Config {
 /// assert_eq!(StructFields::SIGNATURE, "(u(qxs))");
 /// ```
 ///
+/// Unit structs and tuple structs without fields are of GVariant's unit type, `()`:
+///
+/// ```
+/// use zgvariant::Type;
+///
+/// #[derive(Type)]
+/// struct Unit;
+/// assert_eq!(Unit::SIGNATURE, "()");
+///
+/// #[derive(Type)]
+/// struct Tuple();
+/// assert_eq!(Tuple::SIGNATURE, "()");
+/// ```
+///
 /// # Custom signatures
 ///
 /// A `#[zgvariant(signature = "...")]` attribute lets you hardcode the signature instead of
