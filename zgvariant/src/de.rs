@@ -1,11 +1,17 @@
+use std::borrow::Cow;
+
 use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 
-use std::str;
+use zbus_utils::string;
 
 use crate::{
-    Basic, Error, ObjectPath, Result, Signature, container_depths::ContainerDepths,
-    framing_offset_size::FramingOffsetSize, framing_offsets::FramingOffsets, serialized::Context,
-    signature::variant_signature, utils::*,
+    Basic, Error, ObjectPath, Result, Signature,
+    container_depths::ContainerDepths,
+    framing_offset_size::FramingOffsetSize,
+    framing_offsets::FramingOffsets,
+    serialized::Context,
+    signature::{static_signature, variant_signature},
+    utils::*,
 };
 
 /// Our deserialization implementation.
@@ -350,38 +356,7 @@ impl<'de, 'd, 'sig> de::Deserializer<'de> for &'d mut Deserializer<'de, 'sig> {
     where
         V: Visitor<'de>,
     {
-        let slice = subslice(self.0.bytes, self.0.pos..)?;
-
-        let s = match self.0.signature {
-            Signature::Str | Signature::Signature | Signature::ObjectPath => {
-                self.0.pos += slice.len();
-                // Get rid of the trailing nul byte (if any)
-                let slice = if !slice.is_empty() && slice[slice.len() - 1] == 0 {
-                    &slice[..slice.len() - 1]
-                } else {
-                    slice
-                };
-                if slice.contains(&0) {
-                    return Err(serde::de::Error::invalid_value(
-                        serde::de::Unexpected::Char('\0'),
-                        &"GVariant string type must not contain interior null bytes",
-                    ));
-                }
-
-                str::from_utf8(slice).map_err(Error::Utf8)?
-            }
-            _ => {
-                let expected = format!(
-                    "`{}`, `{}`, `{}` or `{}`",
-                    <&str>::SIGNATURE_STR,
-                    Signature::SIGNATURE_STR,
-                    ObjectPath::SIGNATURE_STR,
-                    VARIANT_SIGNATURE_CHAR,
-                );
-                return Err(Error::SignatureMismatch(self.0.signature.clone(), expected));
-            }
-        };
-        visitor.visit_borrowed_str(s)
+        visitor.visit_borrowed_str(self.read_str()?)
     }
 
     fn deserialize_option<V>(self, visitor: V) -> Result<V::Value>
@@ -594,6 +569,37 @@ impl<'de, 'd, 'sig> de::Deserializer<'de> for &'d mut Deserializer<'de, 'sig> {
     }
 }
 
+impl<'de> Deserializer<'de, '_> {
+    /// Read the string of a value of type `s`, `g` or `o`.
+    fn read_str(&mut self) -> Result<&'de str> {
+        let slice = subslice(self.0.bytes, self.0.pos..)?;
+
+        match self.0.signature {
+            Signature::Str | Signature::Signature | Signature::ObjectPath => {
+                self.0.pos += slice.len();
+                // Get rid of the trailing nul byte (if any)
+                let slice = if !slice.is_empty() && slice[slice.len() - 1] == 0 {
+                    &slice[..slice.len() - 1]
+                } else {
+                    slice
+                };
+
+                string::from_bytes(slice).ok_or_else(|| Error::invalid_string(slice))
+            }
+            _ => {
+                let expected = format!(
+                    "`{}`, `{}`, `{}` or `{}`",
+                    <&str>::SIGNATURE_STR,
+                    Signature::SIGNATURE_STR,
+                    ObjectPath::SIGNATURE_STR,
+                    VARIANT_SIGNATURE_CHAR,
+                );
+                Err(Error::SignatureMismatch(self.0.signature.clone(), expected))
+            }
+        }
+    }
+}
+
 fn deserialize_ay<'de>(de: &mut Deserializer<'de, '_>) -> Result<&'de [u8]> {
     if !matches!(de.0.signature, Signature::Array(child) if child.signature() == &Signature::U8) {
         return Err(de::Error::invalid_type(de::Unexpected::Seq, &"ay"));
@@ -723,7 +729,7 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for ArrayDeserializer<'d, 'de, 'sig> {
             container_depths: self.de.0.container_depths,
         });
 
-        let v = seed.deserialize(&mut de).map(Some);
+        let v = seed.deserialize(&mut de);
         self.de.0.pos += de.0.pos;
         // No need for retaking the container depths as the child can't be incomplete.
 
@@ -734,7 +740,7 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for ArrayDeserializer<'d, 'de, 'sig> {
             ));
         }
 
-        v
+        v.map(Some)
     }
 }
 
@@ -784,7 +790,7 @@ impl<'d, 'de, 'sig> MapAccess<'de> for ArrayDeserializer<'d, 'de, 'sig> {
             pos: 0,
             container_depths: self.de.0.container_depths,
         });
-        let v = seed.deserialize(&mut de).map(Some);
+        let v = seed.deserialize(&mut de);
         self.de.0.pos += de.0.pos;
         // No need for retaking the container depths as the key can't be incomplete.
 
@@ -795,7 +801,7 @@ impl<'d, 'de, 'sig> MapAccess<'de> for ArrayDeserializer<'d, 'de, 'sig> {
             ));
         }
 
-        v
+        v.map(Some)
     }
 
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value>
@@ -957,7 +963,7 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for StructureDeserializer<'d, 'de, 'sig> {
             pos: 0,
             container_depths: self.de.0.container_depths,
         });
-        let v = seed.deserialize(&mut de).map(Some);
+        let v = seed.deserialize(&mut de);
         self.de.0.pos += de.0.pos;
         // No need for retaking the container depths as the field can't be incomplete.
 
@@ -975,7 +981,7 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for StructureDeserializer<'d, 'de, 'sig> {
             self.de.0.pos += self.offsets_len;
         }
 
-        v
+        v.map(Some)
     }
 }
 
@@ -983,7 +989,7 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for StructureDeserializer<'d, 'de, 'sig> {
 struct ValueDeserializer<'d, 'de, 'sig> {
     de: &'d mut Deserializer<'de, 'sig>,
     stage: ValueParseStage,
-    signature: Signature,
+    signature: Cow<'static, Signature>,
     sig_start: usize,
     sig_end: usize,
     value_start: usize,
@@ -1022,7 +1028,11 @@ impl<'d, 'de, 'sig> ValueDeserializer<'d, 'de, 'sig> {
             }
             Some(separator_pos) => (separator_pos + 1, de.0.bytes.len(), de.0.pos, separator_pos),
         };
-        let signature = variant_signature(subslice(de.0.bytes, sig_start..sig_end)?)?;
+        let slice = subslice(de.0.bytes, sig_start..sig_end)?;
+        let signature = match static_signature(slice) {
+            Some(signature) => Cow::Borrowed(signature),
+            None => Cow::Owned(variant_signature(slice)?),
+        };
 
         Ok(ValueDeserializer {
             de,
@@ -1073,11 +1083,10 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for ValueDeserializer<'d, 'de, 'sig> {
                     container_depths: self.de.0.container_depths.inc_variant()?,
                 });
 
-                let v = seed.deserialize(&mut de).map(Some);
-
+                let v = seed.deserialize(&mut de);
                 self.de.0.pos = self.sig_end;
 
-                v
+                v.map(Some)
             }
             ValueParseStage::Done => Ok(None),
         }

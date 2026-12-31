@@ -7,7 +7,9 @@ use std::{
     sync::Arc,
 };
 
-use crate::Signature;
+use serde::de::{self, Deserialize, Deserializer, Visitor};
+
+use crate::{Signature, signature::static_signature};
 
 /// The signature of a container. It can be a part of the signature of a container around it.
 ///
@@ -25,9 +27,6 @@ pub(crate) struct SharedSignature {
 
 impl SharedSignature {
     pub(crate) fn new(signature: Signature) -> Self {
-        if let Some(signature) = basic(&signature) {
-            return Self::from_static(signature);
-        }
         let whole = Arc::new(signature);
         let part = NonNull::from(&*whole);
 
@@ -83,6 +82,38 @@ impl From<SignatureRef<'_>> for SharedSignature {
             whole: signature.whole.cloned(),
             part: NonNull::from(signature.part),
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for SharedSignature {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_str(SharedSignatureVisitor)
+    }
+}
+
+struct SharedSignatureVisitor;
+
+impl Visitor<'_> for SharedSignatureVisitor {
+    type Value = SharedSignature;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a signature")
+    }
+
+    fn visit_str<E>(self, signature: &str) -> Result<SharedSignature, E>
+    where
+        E: de::Error,
+    {
+        if let Some(signature) = static_signature(signature.as_bytes()) {
+            return Ok(SharedSignature::from_static(signature));
+        }
+
+        Signature::try_from(signature)
+            .map(SharedSignature::new)
+            .map_err(E::custom)
     }
 }
 
@@ -189,30 +220,6 @@ impl Deref for SignatureRef<'_> {
     fn deref(&self) -> &Self::Target {
         self.part
     }
-}
-
-/// `signature` as a static one, if it isn't that of a container. Sharing a static signature takes
-/// no allocation.
-fn basic(signature: &Signature) -> Option<&'static Signature> {
-    let basic = match signature {
-        Signature::Unit => &Signature::Unit,
-        Signature::U8 => &Signature::U8,
-        Signature::Bool => &Signature::Bool,
-        Signature::I16 => &Signature::I16,
-        Signature::U16 => &Signature::U16,
-        Signature::I32 => &Signature::I32,
-        Signature::U32 => &Signature::U32,
-        Signature::I64 => &Signature::I64,
-        Signature::U64 => &Signature::U64,
-        Signature::F64 => &Signature::F64,
-        Signature::Str => &Signature::Str,
-        Signature::Signature => &Signature::Signature,
-        Signature::ObjectPath => &Signature::ObjectPath,
-        Signature::Variant => &Signature::Variant,
-        _ => return None,
-    };
-
-    Some(basic)
 }
 
 #[cfg(test)]

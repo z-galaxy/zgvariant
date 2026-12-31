@@ -1,4 +1,4 @@
-use crate::{Signature, Type, impl_type_with_repr};
+use crate::{Signature, Type, impl_type_with_repr, signature::static_signature};
 
 /// Trait for basic types.
 ///
@@ -24,24 +24,8 @@ pub trait Basic: Type {
 macro_rules! impl_type {
     ($for:ty) => {
         impl Type for $for {
-            const SIGNATURE: &'static Signature = {
-                match Self::SIGNATURE_CHAR {
-                    'y' => &Signature::U8,
-                    'b' => &Signature::Bool,
-                    'n' => &Signature::I16,
-                    'q' => &Signature::U16,
-                    'i' => &Signature::I32,
-                    'u' => &Signature::U32,
-                    'x' => &Signature::I64,
-                    't' => &Signature::U64,
-                    'd' => &Signature::F64,
-                    's' => &Signature::Str,
-                    'g' => &Signature::Signature,
-                    'o' => &Signature::ObjectPath,
-                    'v' => &Signature::Variant,
-                    _ => unreachable!(),
-                }
-            };
+            const SIGNATURE: &'static Signature =
+                static_signature(Self::SIGNATURE_STR.as_bytes()).unwrap();
         }
     };
 }

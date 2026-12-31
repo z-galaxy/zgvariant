@@ -25,6 +25,34 @@ impl From<Signature> for crate::Variant<'static> {
     }
 }
 
+/// The signature in `bytes` as a static one, if it's a single type code, such as `s` or `v`.
+///
+/// Most variants have such a signature. Looking it up takes much less time than parsing it with
+/// [`Signature::from_bytes`].
+pub(crate) const fn static_signature(bytes: &[u8]) -> Option<&'static Signature> {
+    let [code] = bytes else {
+        return None;
+    };
+    let signature = match code {
+        b'y' => &Signature::U8,
+        b'b' => &Signature::Bool,
+        b'n' => &Signature::I16,
+        b'q' => &Signature::U16,
+        b'i' => &Signature::I32,
+        b'u' => &Signature::U32,
+        b'x' => &Signature::I64,
+        b't' => &Signature::U64,
+        b'd' => &Signature::F64,
+        b's' => &Signature::Str,
+        b'g' => &Signature::Signature,
+        b'o' => &Signature::ObjectPath,
+        b'v' => &Signature::Variant,
+        _ => return None,
+    };
+
+    Some(signature)
+}
+
 /// Parse the signature of the value in a variant, which must describe exactly one type.
 ///
 /// [`Signature::from_bytes`] treats an empty signature as [`Signature::Unit`] and several types as
@@ -52,3 +80,21 @@ pub(crate) fn variant_signature(bytes: &[u8]) -> crate::Result<Signature> {
 /// signature, even if the value is an empty array itself, which takes a few bytes at most. So with
 /// a long signature, a variant of 1 MB could take minutes to decode.
 const MAX_VARIANT_SIGNATURE_LEN: usize = 255;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_signatures_are_those_that_the_parser_gives() {
+        for code in 0..=u8::MAX {
+            // We don't support file descriptors.
+            let parsed = Signature::from_bytes(&[code]).ok().filter(|_| code != b'h');
+            assert_eq!(static_signature(&[code]), parsed.as_ref(), "{code:#x}");
+        }
+
+        for signature in ["", "as", "ss", "(s)", "ms"] {
+            assert_eq!(static_signature(signature.as_bytes()), None, "{signature}");
+        }
+    }
+}
