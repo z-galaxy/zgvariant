@@ -334,32 +334,7 @@ impl<'de, 'd, 'sig> de::Deserializer<'de> for &'d mut Deserializer<'de, 'sig> {
     where
         V: Visitor<'de>,
     {
-        let slice = subslice(self.0.bytes, self.0.pos..)?;
-
-        let s = match self.0.signature {
-            Signature::Str | Signature::Signature | Signature::ObjectPath => {
-                self.0.pos += slice.len();
-                // Get rid of the trailing nul byte (if any)
-                let slice = if !slice.is_empty() && slice[slice.len() - 1] == 0 {
-                    &slice[..slice.len() - 1]
-                } else {
-                    slice
-                };
-
-                string::from_bytes(slice).ok_or_else(|| Error::invalid_string(slice))?
-            }
-            _ => {
-                let expected = format!(
-                    "`{}`, `{}`, `{}` or `{}`",
-                    <&str>::SIGNATURE_STR,
-                    Signature::SIGNATURE_STR,
-                    ObjectPath::SIGNATURE_STR,
-                    VARIANT_SIGNATURE_CHAR,
-                );
-                return Err(Error::SignatureMismatch(self.0.signature.clone(), expected));
-            }
-        };
-        visitor.visit_borrowed_str(s)
+        visitor.visit_borrowed_str(self.read_str()?)
     }
 
     fn deserialize_option<V>(self, visitor: V) -> Result<V::Value>
@@ -575,6 +550,37 @@ impl<'de, 'd, 'sig> de::Deserializer<'de> for &'d mut Deserializer<'de, 'sig> {
 
     fn is_human_readable(&self) -> bool {
         false
+    }
+}
+
+impl<'de> Deserializer<'de, '_> {
+    /// Read the string of a value of type `s`, `g` or `o`.
+    fn read_str(&mut self) -> Result<&'de str> {
+        let slice = subslice(self.0.bytes, self.0.pos..)?;
+
+        match self.0.signature {
+            Signature::Str | Signature::Signature | Signature::ObjectPath => {
+                self.0.pos += slice.len();
+                // Get rid of the trailing nul byte (if any)
+                let slice = if !slice.is_empty() && slice[slice.len() - 1] == 0 {
+                    &slice[..slice.len() - 1]
+                } else {
+                    slice
+                };
+
+                string::from_bytes(slice).ok_or_else(|| Error::invalid_string(slice))
+            }
+            _ => {
+                let expected = format!(
+                    "`{}`, `{}`, `{}` or `{}`",
+                    <&str>::SIGNATURE_STR,
+                    Signature::SIGNATURE_STR,
+                    ObjectPath::SIGNATURE_STR,
+                    VARIANT_SIGNATURE_CHAR,
+                );
+                Err(Error::SignatureMismatch(self.0.signature.clone(), expected))
+            }
+        }
     }
 }
 
