@@ -643,10 +643,9 @@ impl<'de> Visitor<'de> for ValueVisitor {
     where
         V: SeqAccess<'de>,
     {
-        let signature = visitor.next_element::<Signature>()?.ok_or_else(|| {
+        let signature = visitor.next_element::<SharedSignature>()?.ok_or_else(|| {
             Error::invalid_value(Unexpected::Other("nothing"), &"a Variant signature")
         })?;
-        let signature = SharedSignature::new(signature);
         let seed = ValueSeed::<Variant<'_>> {
             signature: signature.as_ref(),
             phantom: PhantomData,
@@ -670,7 +669,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
                     if signature.is_some() {
                         return Err(Error::duplicate_field("signature"));
                     }
-                    signature = Some(SharedSignature::new(map.next_value()?));
+                    signature = Some(map.next_value()?);
                 }
                 Field::Value => {
                     if value.is_some() {

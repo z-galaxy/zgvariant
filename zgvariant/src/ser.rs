@@ -10,7 +10,7 @@ use crate::{
     framing_offset_size::FramingOffsetSize,
     framing_offsets::FramingOffsets,
     serialized::{Context, Data, Size, Written},
-    signature::variant_signature,
+    signature::{static_signature, variant_signature},
     utils::*,
 };
 
@@ -344,7 +344,11 @@ where
         // Strings in GVariant format require no alignment.
 
         if matches!(self.0.signature, Signature::Variant) {
-            self.0.value_sign = Some(variant_signature(v.as_bytes())?);
+            let signature = match static_signature(v.as_bytes()) {
+                Some(signature) => signature.clone(),
+                None => variant_signature(v.as_bytes())?,
+            };
+            self.0.value_sign = Some(signature);
 
             // signature is serialized after the value in GVariant
             return Ok(());

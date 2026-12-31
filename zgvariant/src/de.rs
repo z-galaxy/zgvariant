@@ -1,11 +1,17 @@
+use std::borrow::Cow;
+
 use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 
 use zbus_utils::string;
 
 use crate::{
-    Basic, Error, ObjectPath, Result, Signature, container_depths::ContainerDepths,
-    framing_offset_size::FramingOffsetSize, framing_offsets::FramingOffsets, serialized::Context,
-    signature::variant_signature, utils::*,
+    Basic, Error, ObjectPath, Result, Signature,
+    container_depths::ContainerDepths,
+    framing_offset_size::FramingOffsetSize,
+    framing_offsets::FramingOffsets,
+    serialized::Context,
+    signature::{static_signature, variant_signature},
+    utils::*,
 };
 
 /// Our deserialization implementation.
@@ -974,7 +980,7 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for StructureDeserializer<'d, 'de, 'sig> {
 struct ValueDeserializer<'d, 'de, 'sig> {
     de: &'d mut Deserializer<'de, 'sig>,
     stage: ValueParseStage,
-    signature: Signature,
+    signature: Cow<'static, Signature>,
     sig_start: usize,
     sig_end: usize,
     value_start: usize,
@@ -1013,7 +1019,11 @@ impl<'d, 'de, 'sig> ValueDeserializer<'d, 'de, 'sig> {
             }
             Some(separator_pos) => (separator_pos + 1, de.0.bytes.len(), de.0.pos, separator_pos),
         };
-        let signature = variant_signature(subslice(de.0.bytes, sig_start..sig_end)?)?;
+        let slice = subslice(de.0.bytes, sig_start..sig_end)?;
+        let signature = match static_signature(slice) {
+            Some(signature) => Cow::Borrowed(signature),
+            None => Cow::Owned(variant_signature(slice)?),
+        };
 
         Ok(ValueDeserializer {
             de,
