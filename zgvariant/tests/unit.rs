@@ -7,8 +7,8 @@ use serde::{
     de::{DeserializeOwned, IgnoredAny},
 };
 use zgvariant::{
-    DeserializeDict, DynamicTuple, DynamicType, LE, SerializeDict, Signature, Structure,
-    StructureBuilder, Type, Variant, as_variant,
+    DeserializeDict, DynamicTuple, DynamicType, Error, LE, OwnedVariant, SerializeDict, Signature,
+    Structure, StructureBuilder, Type, Variant, as_variant,
     serialized::{Context, Data},
     serialized_size, signature, to_bytes, to_bytes_for_signature,
 };
@@ -166,6 +166,52 @@ fn structure() {
     assert_eq!(len, 1);
 }
 
+#[test]
+fn conversions() {
+    #[derive(Debug, PartialEq, Type, Variant, OwnedVariant)]
+    struct WithUnit {
+        unit: (),
+        number: u8,
+    }
+
+    #[derive(Debug, PartialEq, Type, Variant, OwnedVariant)]
+    struct Newtype(());
+
+    let unit = Variant::from(());
+    assert_eq!(unit.value_signature(), "()");
+    assert_eq!(unit, StructureBuilder::new().build().unwrap().into());
+    assert_eq!(<()>::try_from(&unit), Ok(()));
+    assert_eq!(<()>::try_from(unit.try_to_owned().unwrap()), Ok(()));
+    assert_eq!(<()>::try_from(unit), Ok(()));
+
+    let array = Variant::from(vec![(), ()]);
+    assert_eq!(array.value_signature(), "a()");
+    assert_eq!(Vec::<()>::try_from(array), Ok(vec![(), ()]));
+
+    let new = || WithUnit {
+        unit: (),
+        number: 7,
+    };
+    let variant = Variant::from(new());
+    assert_eq!(variant, Variant::from(((), 7u8)));
+    assert_eq!(WithUnit::try_from(variant), Ok(new()));
+    let variant = OwnedVariant::try_from(new()).unwrap();
+    assert_eq!(WithUnit::try_from(variant), Ok(new()));
+
+    let variant = Variant::from(Newtype(()));
+    assert_eq!(variant, Variant::from(()));
+    assert_eq!(Newtype::try_from(variant), Ok(Newtype(())));
+    let variant = OwnedVariant::try_from(Newtype(())).unwrap();
+    assert_eq!(variant, OwnedVariant::from(()));
+    assert_eq!(Newtype::try_from(variant), Ok(Newtype(())));
+
+    // Nothing else is a unit.
+    for variant in [Variant::from(0u8), Variant::from((0u8,))] {
+        assert_eq!(<()>::try_from(&variant), Err(Error::IncorrectType));
+        assert_eq!(<()>::try_from(variant), Err(Error::IncorrectType));
+    }
+}
+
 /// A signature that is itself a value can have the unit type in it.
 #[test]
 fn signature_as_a_value() {
@@ -191,7 +237,7 @@ fn signature_as_a_value() {
 /// other structures are arrays there.
 #[test]
 fn json() {
-    let unit = Variant::from(StructureBuilder::new().build().unwrap());
+    let unit = Variant::from(());
     let json = serde_json::to_string(&unit).unwrap();
     assert_eq!(json, r#"{"signature":"()","value":[]}"#);
     let json_of_unit = serde_json::to_string(&as_variant::Serialize(&())).unwrap();
