@@ -719,7 +719,7 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for ArrayDeserializer<'d, 'de, 'sig> {
             container_depths: self.de.0.container_depths,
         });
 
-        let v = seed.deserialize(&mut de).map(Some);
+        let v = seed.deserialize(&mut de);
         self.de.0.pos += de.0.pos;
         // No need for retaking the container depths as the child can't be incomplete.
 
@@ -730,7 +730,7 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for ArrayDeserializer<'d, 'de, 'sig> {
             ));
         }
 
-        v
+        v.map(Some)
     }
 }
 
@@ -780,7 +780,7 @@ impl<'d, 'de, 'sig> MapAccess<'de> for ArrayDeserializer<'d, 'de, 'sig> {
             pos: 0,
             container_depths: self.de.0.container_depths,
         });
-        let v = seed.deserialize(&mut de).map(Some);
+        let v = seed.deserialize(&mut de);
         self.de.0.pos += de.0.pos;
         // No need for retaking the container depths as the key can't be incomplete.
 
@@ -791,7 +791,7 @@ impl<'d, 'de, 'sig> MapAccess<'de> for ArrayDeserializer<'d, 'de, 'sig> {
             ));
         }
 
-        v
+        v.map(Some)
     }
 
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value>
@@ -954,7 +954,7 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for StructureDeserializer<'d, 'de, 'sig> {
             pos: 0,
             container_depths: self.de.0.container_depths,
         });
-        let v = seed.deserialize(&mut de).map(Some);
+        let v = seed.deserialize(&mut de);
         self.de.0.pos += de.0.pos;
         // No need for retaking the container depths as the field can't be incomplete.
 
@@ -972,7 +972,7 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for StructureDeserializer<'d, 'de, 'sig> {
             self.de.0.pos += self.offsets_len;
         }
 
-        v
+        v.map(Some)
     }
 }
 
@@ -1074,11 +1074,10 @@ impl<'d, 'de, 'sig> SeqAccess<'de> for ValueDeserializer<'d, 'de, 'sig> {
                     container_depths: self.de.0.container_depths.inc_variant()?,
                 });
 
-                let v = seed.deserialize(&mut de).map(Some);
-
+                let v = seed.deserialize(&mut de);
                 self.de.0.pos = self.sig_end;
 
-                v
+                v.map(Some)
             }
             ValueParseStage::Done => Ok(None),
         }
