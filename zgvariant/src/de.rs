@@ -1,6 +1,6 @@
 use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 
-use std::str;
+use zbus_utils::string;
 
 use crate::{
     Basic, Error, ObjectPath, Result, Signature, container_depths::ContainerDepths,
@@ -345,14 +345,8 @@ impl<'de, 'd, 'sig> de::Deserializer<'de> for &'d mut Deserializer<'de, 'sig> {
                 } else {
                     slice
                 };
-                if slice.contains(&0) {
-                    return Err(serde::de::Error::invalid_value(
-                        serde::de::Unexpected::Char('\0'),
-                        &"GVariant string type must not contain interior null bytes",
-                    ));
-                }
 
-                str::from_utf8(slice).map_err(Error::Utf8)?
+                string::from_bytes(slice).ok_or_else(|| Error::invalid_string(slice))?
             }
             _ => {
                 let expected = format!(

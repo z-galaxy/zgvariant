@@ -13,7 +13,7 @@ repository = "https://github.com/z-galaxy/zgvariant/"
 self_named_module_files = "warn"
 
 [workspace.dependencies]
-zbus_utils = { version = "6.2.2", features = ["gvariant"] }
+zbus_utils = { version = "6.3.0", features = ["gvariant"] }
 zgvariant_derive = { path = "zgvariant_derive", version = "2.0.0" }
 serde = { version = "1.0.200", features = ["derive"] }
 endi = "1.1.0"

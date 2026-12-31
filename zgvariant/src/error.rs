@@ -1,5 +1,5 @@
 use serde::{de, ser};
-use std::{convert::Infallible, error, fmt, io, result, sync::Arc};
+use std::{convert::Infallible, error, fmt, io, result, str, sync::Arc};
 
 use crate::Signature;
 
@@ -67,6 +67,22 @@ pub enum Error {
     EmptyStructure,
     /// Invalid object path.
     InvalidObjectPath,
+}
+
+impl Error {
+    /// The error for `bytes` that `zbus_utils::string::from_bytes` refused.
+    ///
+    /// If they are UTF-8, they have a null byte.
+    #[cold]
+    pub(crate) fn invalid_string(bytes: &[u8]) -> Self {
+        match str::from_utf8(bytes) {
+            Ok(_) => de::Error::invalid_value(
+                de::Unexpected::Char('\0'),
+                &"GVariant string type must not contain interior null bytes",
+            ),
+            Err(e) => Self::Utf8(e),
+        }
+    }
 }
 
 impl PartialEq for Error {
